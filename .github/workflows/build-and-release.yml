@@ -33,7 +33,10 @@ env:
   CHANGELOG_PATH: CHANGELOG.md
   CONFIGURATION: Release
   NUGET_OUTPUT: ./nupkgs
-  NUGET_PROJECT: ./src/PangoLease/PangoLease.csproj
+  NUGET_PROJECTS: >-
+    ./src/PangoLease/PangoLease.csproj
+    ./src/PangoLease.Redis/PangoLease.Redis.csproj
+    ./src/PangoLease.SqlServer/PangoLease.SqlServer.csproj
   NUGET_SOURCE: https://api.nuget.org/v3/index.json
   NUGET_USER: ${{ vars.NUGET_USER }}
   RELEASE_BRANCH_PREFIX: releases/
@@ -71,7 +74,15 @@ jobs:
         run: dotnet build "$SOLUTION_PATH" --no-restore --configuration "$CONFIGURATION"
 
       - name: Test
-        run: dotnet test "$SOLUTION_PATH" --no-build --configuration "$CONFIGURATION" --verbosity normal
+        run: >
+          dotnet test "$SOLUTION_PATH"
+          --no-build
+          --configuration "$CONFIGURATION"
+          --verbosity normal
+          /p:CollectCoverage=true
+          /p:CoverletOutputFormat=opencover
+          /p:Threshold=99
+          /p:ThresholdType=line%2cbranch
 
       - name: Resolve release marker
         id: release
@@ -181,13 +192,18 @@ jobs:
 
       - name: Pack NuGet package
         if: steps.release.outputs.should_release == 'true'
-        run: >
-          dotnet pack "$NUGET_PROJECT"
-          --no-build
-          --configuration "$CONFIGURATION"
-          --output "$NUGET_OUTPUT"
-          /p:Version=${{ steps.release.outputs.version }}
-          /p:PackageVersion=${{ steps.release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for project in $NUGET_PROJECTS; do
+            dotnet pack "$project" \
+              --no-build \
+              --configuration "$CONFIGURATION" \
+              --output "$NUGET_OUTPUT" \
+              /p:Version=${{ steps.release.outputs.version }} \
+              /p:PackageVersion=${{ steps.release.outputs.version }}
+          done
 
       - name: Create release tag
         if: steps.release.outputs.should_release == 'true'

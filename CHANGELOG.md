@@ -6,5 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Initial library and test project structure.
+- Public lease contracts, options, fencing tokens, and lost-ownership signaling.
+- `LocalPangoLeaseProvider` for exclusive in-process coordination.
+- Expiration, manual renewal, cancellation, and idempotent release semantics.
+- Deterministic, granular tests with a 99% line and 99% branch coverage gate.
+- `PangoLease.Redis` with atomic acquire, renew, and release scripts.
+- `PangoLease.SqlServer` with a schema initializer, serializable acquisition, and persistent fencing tokens.
+- Functional tests and a distributed-provider sample for Redis and SQL Server.
 

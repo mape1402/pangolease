@@ -17,15 +17,17 @@ PangoLease is not a load balancer, proxy, task runner, or messaging system. Its 
 
 ```bash
 dotnet add package PangoLease
+dotnet add package PangoLease.Redis
+dotnet add package PangoLease.SqlServer
 ```
 
-- `PangoLease`: the core package and public coordination contracts.
+- `PangoLease`: public coordination contracts plus the in-process `LocalPangoLeaseProvider`.
 
-Provider packages are planned as separate, composable packages rather than implementation details hidden behind the core API:
+Provider packages are separate and composable:
 
-- `PangoLease.Local`: process-local mutexes, reader-writer locks, and semaphores.
-- `PangoLease.Redis`: distributed leases backed by Redis.
-- `PangoLease.SqlServer`, `PangoLease.Postgres`, and `PangoLease.MySql`: database-backed coordination.
+- `PangoLease.Redis`: distributed leases backed by Redis scripts, TTLs, owner IDs, and fencing tokens.
+- `PangoLease.SqlServer`: table-backed SQL Server leases with serializable acquisition, TTLs, and fencing tokens.
+- `PangoLease.Postgres` and `PangoLease.MySql`: planned database-backed coordination.
 - `PangoLease.Gossip`: membership and node-discovery support; never the sole authority for strict exclusion.
 - `PangoLease.Consensus`: future adapters for consensus systems such as etcd, Consul, or ZooKeeper.
 
@@ -38,13 +40,33 @@ Provider packages are planned as separate, composable packages rather than imple
 - **Fencing token**: a monotonically increasing token that lets the protected resource reject stale owners.
 - **Lost ownership**: a provider signals when a held lease can no longer be trusted, allowing the application to stop protected work promptly.
 
-## Quick Start
+## Getting Started
 
-The public API is designed around an asynchronous, disposable handle. The intended consumer experience is:
+Choose the provider that matches the scope of coordination. Every provider uses the same `IPangoLeaseProvider` contract and returns an `IAsyncDisposable` lease.
+
+### 1. Local coordination
+
+Install the core package:
+
+```bash
+dotnet add package PangoLease
+```
+
+Use `LocalPangoLeaseProvider` when all contenders live in one process:
 
 ```csharp
+using PangoLease;
+using PangoLease.Local;
+
+var provider = new LocalPangoLeaseProvider();
+
 await using var lease = await provider.TryAcquireAsync(
     "invoice:4815",
+    new PangoLeaseOptions
+    {
+        AcquisitionTimeout = TimeSpan.FromSeconds(5),
+        LeaseDuration = TimeSpan.FromSeconds(30)
+    },
     cancellationToken: cancellationToken);
 
 if (lease is not null && lease.IsHeld)
@@ -54,7 +76,80 @@ if (lease is not null && lease.IsHeld)
 }
 ```
 
-The corresponding contracts keep applications independent of the selected transport:
+### 2. Redis coordination
+
+Install the Redis provider and connect with StackExchange.Redis:
+
+```bash
+dotnet add package PangoLease.Redis
+```
+
+```csharp
+using PangoLease.Redis;
+using StackExchange.Redis;
+
+using var multiplexer = await ConnectionMultiplexer.ConnectAsync("localhost:6379");
+var provider = new RedisPangoLeaseProvider(multiplexer);
+
+await using var lease = await provider.TryAcquireAsync(
+    "jobs:monthly-close",
+    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromSeconds(30) },
+    cancellationToken);
+
+if (lease is not null)
+{
+    await RunMonthlyCloseAsync(lease.FencingToken, cancellationToken);
+}
+```
+
+Redis leases use atomic scripts, owner IDs, expirations, and fencing tokens. The protected resource must validate the fencing token before accepting a write.
+
+### 3. SQL Server coordination
+
+Install the SQL Server provider, create its schema once during deployment, then acquire leases normally:
+
+```bash
+dotnet add package PangoLease.SqlServer
+```
+
+```csharp
+using PangoLease.SqlServer;
+
+var connectionString = configuration.GetConnectionString("PangoLease")!;
+
+await SqlServerPangoLeaseSchema.EnsureCreatedAsync(
+    connectionString,
+    cancellationToken);
+
+var provider = new SqlServerPangoLeaseProvider(connectionString);
+
+await using var lease = await provider.TryAcquireAsync(
+    "migrations:tenant-a",
+    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromMinutes(1) },
+    cancellationToken);
+
+if (lease is not null)
+{
+    await RunTenantMigrationAsync(lease.FencingToken, cancellationToken);
+}
+```
+
+The SQL Server provider stores the current owner, expiry, and fencing token in `dbo.PangoLeases`. Releasing a lease expires it while preserving the token sequence for the next owner.
+
+### 4. React to lost ownership
+
+Never continue protected work after ownership is lost. `LostToken` is canceled when expiration or a failed renewal makes the handle unsafe:
+
+```csharp
+using var lostOwnership = lease.LostToken.Register(
+    () => logger.LogWarning("Lost lease for {Resource}", lease.Resource));
+
+await lease.RenewAsync(cancellationToken);
+```
+
+`RenewAsync` throws `PangoLeaseLostException` when the provider no longer recognizes the owner. Release happens automatically through `await using`.
+
+The same contracts keep applications independent of the selected transport:
 
 ```csharp
 public interface IPangoLeaseProvider
@@ -113,17 +208,13 @@ PangoLease makes backend guarantees explicit. A provider's transport is not an i
 | Consensus | Leader election and high-value resources | Preserves safety during partitions by sacrificing availability when necessary. |
 | Gossip | Membership, discovery, health, and capacity signals | It is eventually consistent and is not a strict mutex authority. |
 
+Database providers will use their native ADO.NET drivers directly. Session-scoped mechanisms such as PostgreSQL advisory locks, SQL Server application locks, and MySQL named locks must retain precise ownership of their physical connection; EF Core is intentionally not part of PangoLease's locking path.
+
 ## Architecture
 
 ```text
-PangoLease.Abstractions
-    └─ Public contracts: leases, mutexes, semaphores, providers, and options.
-
 PangoLease
-    └─ Core policies, composition, utilities, and telemetry.
-
-PangoLease.Local
-    └─ In-process mutexes, reader-writer locks, and semaphores.
+    └─ Public contracts, local in-process leases, policies, and telemetry.
 
 PangoLease.Redis
     └─ Distributed leases backed by Redis.
@@ -175,7 +266,7 @@ PangoLease.Consensus
 
 ## Status
 
-The repository currently contains the initial package and test-project foundation. The provider API and implementations described above are the product direction; they will ship as their guarantees, tests, and operational behavior are ready.
+`PangoLease`, `PangoLease.Redis`, and `PangoLease.SqlServer` are implemented, covered by unit tests, and exercised against real Redis and SQL Server instances. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
 
 ## Development
 
@@ -183,6 +274,29 @@ PangoLease targets .NET 8, .NET 9, and .NET 10.
 
 ```bash
 dotnet test PangoLease.sln
+```
+
+The test project enforces at least 99% line coverage and 99% branch coverage.
+
+## Distributed Provider Sample
+
+Run the Redis and/or SQL Server provider against real infrastructure by setting either connection string, then running:
+
+```bash
+dotnet run --project samples/PangoLease.DistributedSample
+```
+
+```powershell
+$env:PANGOLEASE_REDIS_CONNECTION_STRING = "localhost:6379"
+$env:PANGOLEASE_SQLSERVER_CONNECTION_STRING = "Server=localhost;Database=PangoLease;Integrated Security=true;TrustServerCertificate=true"
+```
+
+The sample creates the SQL Server lease schema when needed and prints the fencing token obtained from each provider.
+
+Functional tests use the same variables and skip only when their backing service is unavailable:
+
+```bash
+dotnet test tests/PangoLease.FunctionalTests
 ```
 
 ## License
