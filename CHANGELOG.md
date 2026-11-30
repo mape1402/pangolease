@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [v1.0.0]
+## [v1.0.0] - 2026-11-30
 
 ### Added
 
@@ -13,4 +13,6 @@ All notable changes to this project will be documented in this file.
 - `PangoLease.Redis` with atomic acquire, renew, and release scripts.
 - `PangoLease.SqlServer` with a schema initializer, serializable acquisition, and persistent fencing tokens.
 - Functional tests and a distributed-provider sample for Redis and SQL Server.
+- `PangoLease.MongoDB` with server-time atomic lease updates, standalone support, and an opt-in majority replica-set guarantee.
+- MongoDB unit tests, functional tests against standalone and replica-set deployments, and sample support.
 

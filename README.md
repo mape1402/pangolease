@@ -17,6 +17,7 @@ PangoLease is not a load balancer, proxy, task runner, or messaging system. Its 
 
 ```bash
 dotnet add package PangoLease
+dotnet add package PangoLease.MongoDB
 dotnet add package PangoLease.Redis
 dotnet add package PangoLease.SqlServer
 ```
@@ -26,6 +27,7 @@ dotnet add package PangoLease.SqlServer
 Provider packages are separate and composable:
 
 - `PangoLease.Redis`: distributed leases backed by Redis scripts, TTLs, owner IDs, and fencing tokens.
+- `PangoLease.MongoDB`: document-backed distributed leases with server-time expiry and monotonic fencing tokens.
 - `PangoLease.SqlServer`: table-backed SQL Server leases with serializable acquisition, TTLs, and fencing tokens.
 - `PangoLease.Postgres` and `PangoLease.MySql`: planned database-backed coordination.
 - `PangoLease.Gossip`: membership and node-discovery support; never the sole authority for strict exclusion.
@@ -104,7 +106,50 @@ if (lease is not null)
 
 Redis leases use atomic scripts, owner IDs, expirations, and fencing tokens. The protected resource must validate the fencing token before accepting a write.
 
-### 3. SQL Server coordination
+### 3. MongoDB coordination
+
+Install the MongoDB provider. MongoDB creates the lease collection automatically; no schema setup is required:
+
+```bash
+dotnet add package PangoLease.MongoDB
+```
+
+```csharp
+using MongoDB.Driver;
+using PangoLease.MongoDB;
+
+var client = new MongoClient("mongodb://localhost:27017");
+var database = client.GetDatabase("PangoLease");
+var provider = new MongoPangoLeaseProvider(database);
+
+await using var lease = await provider.TryAcquireAsync(
+    "jobs:rebuild-index",
+    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromSeconds(30) },
+    cancellationToken);
+
+if (lease is not null)
+{
+    await RebuildIndexAsync(lease.FencingToken, cancellationToken);
+}
+```
+
+MongoDB uses an atomic update pipeline and the database server's `$$NOW` timestamp, so expiration is not calculated from the application host's wall clock. Releasing a lease expires its document while retaining its fencing-token sequence.
+
+MongoDB standalone is supported in `Standard` mode. For a production deployment that must retain leases across primary failover, use a replica set, include its replica-set name in the connection string, and explicitly require majority acknowledgement:
+
+```csharp
+var provider = new MongoPangoLeaseProvider(
+    new MongoClient("mongodb://mongo-1,mongo-2,mongo-3/?replicaSet=rs0")
+        .GetDatabase("PangoLease"),
+    providerOptions: new MongoPangoLeaseProviderOptions
+    {
+        Guarantee = MongoPangoLeaseGuarantee.MajorityReplicaSet
+    });
+```
+
+`MajorityReplicaSet` validates the deployment through MongoDB's `hello` command and refuses to acquire a lease from a standalone server. It uses majority write concern and majority read concern. Fencing-token validation by the protected resource remains required in every mode.
+
+### 4. SQL Server coordination
 
 Install the SQL Server provider, create its schema once during deployment, then acquire leases normally:
 
@@ -136,7 +181,7 @@ if (lease is not null)
 
 The SQL Server provider stores the current owner, expiry, and fencing token in `dbo.PangoLeases`. Releasing a lease expires it while preserving the token sequence for the next owner.
 
-### 4. React to lost ownership
+### 5. React to lost ownership
 
 Never continue protected work after ownership is lost. `LostToken` is canceled when expiration or a failed renewal makes the handle unsafe:
 
@@ -203,6 +248,8 @@ PangoLease makes backend guarantees explicit. A provider's transport is not an i
 | Backend | Suitable for | Important boundary |
 | --- | --- | --- |
 | Local | Threads and tasks in one process | Does not coordinate across processes or machines. |
+| MongoDB (standard) | Development, tests, or a single central MongoDB instance | A standalone server cannot retain a majority-confirmed lease through primary failover. |
+| MongoDB (majority replica set) | Production distributed jobs that use MongoDB replica sets | Requires replica-set discovery and `MajorityReplicaSet`; still validate fencing tokens at the protected resource. |
 | Redis | Low-latency distributed jobs and idempotent operations | Use fencing tokens; a TTL alone is not sufficient. |
 | Database | Work already protected by the same database transaction or connection | Document whether the lock is connection-, transaction-, or time-scoped. |
 | Consensus | Leader election and high-value resources | Preserves safety during partitions by sacrificing availability when necessary. |
@@ -218,6 +265,9 @@ PangoLease
 
 PangoLease.Redis
     └─ Distributed leases backed by Redis.
+
+PangoLease.MongoDB
+    └─ Distributed leases backed by atomic MongoDB document updates.
 
 PangoLease.SqlServer / PangoLease.Postgres / PangoLease.MySql
     └─ Database-backed leases and locks.
@@ -266,7 +316,7 @@ PangoLease.Consensus
 
 ## Status
 
-`PangoLease`, `PangoLease.Redis`, and `PangoLease.SqlServer` are implemented, covered by unit tests, and exercised against real Redis and SQL Server instances. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
+The `v1.0.0` release scope comprises `PangoLease`, `PangoLease.MongoDB`, `PangoLease.Redis`, and `PangoLease.SqlServer`. They are covered by unit tests and exercised against real providers. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
 
 ## Development
 
@@ -280,24 +330,28 @@ The test project enforces at least 99% line coverage and 99% branch coverage.
 
 ## Distributed Provider Sample
 
-Run the Redis and/or SQL Server provider against real infrastructure by setting either connection string, then running:
+Run the MongoDB, Redis, and/or SQL Server provider against real infrastructure by setting the relevant connection strings, then running:
 
 ```bash
 dotnet run --project samples/PangoLease.DistributedSample
 ```
 
 ```powershell
+$env:PANGOLEASE_MONGODB_CONNECTION_STRING = "mongodb://localhost:27017"
+$env:PANGOLEASE_MONGODB_DATABASE = "PangoLeaseSample"
 $env:PANGOLEASE_REDIS_CONNECTION_STRING = "localhost:6379"
 $env:PANGOLEASE_SQLSERVER_CONNECTION_STRING = "Server=localhost;Database=PangoLease;Integrated Security=true;TrustServerCertificate=true"
 ```
 
-The sample creates the SQL Server lease schema when needed and prints the fencing token obtained from each provider.
+To run the MongoDB sample with replica-set majority guarantees, set `PANGOLEASE_MONGODB_MAJORITY_REPLICA_SET=true` and use a replica-set connection string. The sample creates the SQL Server lease schema when needed and prints the fencing token obtained from each provider.
 
 Functional tests use the same variables and skip only when their backing service is unavailable:
 
 ```bash
 dotnet test tests/PangoLease.FunctionalTests
 ```
+
+Set `PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING` as well to exercise the MongoDB `MajorityReplicaSet` flow. Set `PANGOLEASE_MONGODB_STANDALONE_CONNECTION_STRING` to verify that this mode rejects a real standalone server.
 
 ## License
 

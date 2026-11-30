@@ -35,6 +35,7 @@ env:
   NUGET_OUTPUT: ./nupkgs
   NUGET_PROJECTS: >-
     ./src/PangoLease/PangoLease.csproj
+    ./src/PangoLease.MongoDB/PangoLease.MongoDB.csproj
     ./src/PangoLease.Redis/PangoLease.Redis.csproj
     ./src/PangoLease.SqlServer/PangoLease.SqlServer.csproj
   NUGET_SOURCE: https://api.nuget.org/v3/index.json
