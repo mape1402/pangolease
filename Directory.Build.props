@@ -23,14 +23,16 @@
     <PackageProjectUrl>https://github.com/mape1402/pangolease</PackageProjectUrl>
     <PackageReleaseNotes>https://github.com/mape1402/pangolease/releases</PackageReleaseNotes>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PackageTags>pangolease;dotnet</PackageTags>
+    <PackageTags>pangolease;dotnet;coordination;lease;distributed-locking;fencing-token</PackageTags>
     <VersionPrefix>1.0.0</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" Visible="false" PackagePath="" />
     <None Include="$(MSBuildThisFileDirectory)assets\readme-hero.png" Pack="true" Visible="false" PackagePath="assets" />
+    <None Include="$(MSBuildThisFileDirectory)src\PangoLease\assets\icon.png" Pack="true" Visible="false" PackagePath="" />
   </ItemGroup>
 </Project>
 

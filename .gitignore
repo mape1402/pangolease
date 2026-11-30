@@ -12,5 +12,6 @@ nupkgs/
 *.DotSettings.user
 *.coverage
 *.coveragexml
+coverage.*.opencover.xml
 *.binlog
 
