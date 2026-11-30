@@ -316,7 +316,7 @@ PangoLease.Consensus
 
 ## Status
 
-The `v1.0.0` release scope comprises `PangoLease`, `PangoLease.MongoDB`, `PangoLease.Redis`, and `PangoLease.SqlServer`. They are covered by unit tests and exercised against real providers. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
+The `v1.0.1` release scope comprises `PangoLease`, `PangoLease.MongoDB`, `PangoLease.Redis`, and `PangoLease.SqlServer`. They are covered by unit tests and exercised against real providers. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
 
 ## Development
 
