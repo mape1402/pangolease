@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
     <PackageReference Include="xunit" Version="2.5.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" PrivateAssets="All" />
+    <ProjectReference Include="..\..\src\PangoLease.MongoDB\PangoLease.MongoDB.csproj" />
     <ProjectReference Include="..\..\src\PangoLease.Redis\PangoLease.Redis.csproj" />
     <ProjectReference Include="..\..\src\PangoLease.SqlServer\PangoLease.SqlServer.csproj" />
   </ItemGroup>

@@ -1,3 +1,5 @@
+using MongoDB.Driver;
+using PangoLease.MongoDB;
 using PangoLease.Redis;
 using PangoLease.SqlServer;
 using StackExchange.Redis;
@@ -7,6 +9,59 @@ namespace PangoLease.FunctionalTests;
 
 public sealed class DistributedProviderFunctionalTests
 {
+    [MongoFact]
+    public async Task MongoDB_allows_one_owner_renews_and_increments_the_fencing_token()
+    {
+        var database = new MongoClient(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_CONNECTION_STRING")!)
+            .GetDatabase($"pangolease_functional_{Guid.NewGuid():N}");
+        var provider = new MongoPangoLeaseProvider(database, $"leases_{Guid.NewGuid():N}");
+        var resource = "orders:1";
+        var first = await provider.TryAcquireAsync(resource);
+        var denied = await provider.TryAcquireAsync(resource);
+
+        Assert.NotNull(first);
+        Assert.Null(denied);
+
+        await first!.RenewAsync();
+        await first.ReleaseAsync();
+        await using var second = await provider.TryAcquireAsync(resource);
+
+        Assert.NotNull(second);
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
+    [MongoReplicaSetFact]
+    public async Task MongoDB_majority_replica_set_mode_acquires_a_real_lease()
+    {
+        var database = new MongoClient(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING")!)
+            .GetDatabase($"pangolease_functional_{Guid.NewGuid():N}");
+        var provider = new MongoPangoLeaseProvider(
+            database,
+            $"leases_{Guid.NewGuid():N}",
+            new MongoPangoLeaseProviderOptions { Guarantee = MongoPangoLeaseGuarantee.MajorityReplicaSet });
+
+        await using var lease = await provider.TryAcquireAsync("orders:1");
+
+        Assert.NotNull(lease);
+        Assert.True(lease.IsHeld);
+    }
+
+    [MongoStandaloneFact]
+    public async Task MongoDB_majority_replica_set_mode_rejects_a_real_standalone_server()
+    {
+        var database = new MongoClient(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_STANDALONE_CONNECTION_STRING")!)
+            .GetDatabase($"pangolease_functional_{Guid.NewGuid():N}");
+        var provider = new MongoPangoLeaseProvider(
+            database,
+            providerOptions: new MongoPangoLeaseProviderOptions
+            {
+                Guarantee = MongoPangoLeaseGuarantee.MajorityReplicaSet
+            });
+
+        await Assert.ThrowsAsync<MongoPangoLeaseConfigurationException>(
+            async () => await provider.TryAcquireAsync("orders:1").AsTask());
+    }
+
     [RedisFact]
     public async Task Redis_allows_one_owner_and_increments_the_fencing_token()
     {
@@ -54,6 +109,39 @@ public sealed class RedisFactAttribute : FactAttribute
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_REDIS_CONNECTION_STRING")))
         {
             Skip = "Set PANGOLEASE_REDIS_CONNECTION_STRING to run Redis functional tests.";
+        }
+    }
+}
+
+public sealed class MongoFactAttribute : FactAttribute
+{
+    public MongoFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_CONNECTION_STRING")))
+        {
+            Skip = "Set PANGOLEASE_MONGODB_CONNECTION_STRING to run MongoDB functional tests.";
+        }
+    }
+}
+
+public sealed class MongoReplicaSetFactAttribute : FactAttribute
+{
+    public MongoReplicaSetFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING")))
+        {
+            Skip = "Set PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING to run MongoDB replica set functional tests.";
+        }
+    }
+}
+
+public sealed class MongoStandaloneFactAttribute : FactAttribute
+{
+    public MongoStandaloneFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_STANDALONE_CONNECTION_STRING")))
+        {
+            Skip = "Set PANGOLEASE_MONGODB_STANDALONE_CONNECTION_STRING to run MongoDB standalone guarantee tests.";
         }
     }
 }

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>PangoLease.MongoDB</PackageId>
+    <Title>PangoLease.MongoDB</Title>
+    <Description>MongoDB-backed distributed leases for PangoLease.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PangoLease\PangoLease.csproj" />
+    <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
+  </ItemGroup>
+
+</Project>
