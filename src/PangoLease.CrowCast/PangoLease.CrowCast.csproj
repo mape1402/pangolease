@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>PangoLease.CrowCast</PackageId>
+    <Title>PangoLease.CrowCast</Title>
+    <Description>Advisory CrowCast lifecycle broadcasts for PangoLease providers.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PangoLease\PangoLease.csproj" />
+    <PackageReference Include="CrowCast" Version="1.1.0" />
+  </ItemGroup>
+
+</Project>
