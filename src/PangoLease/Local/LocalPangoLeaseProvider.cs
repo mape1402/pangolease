@@ -5,7 +5,7 @@ namespace PangoLease.Local;
 /// <summary>
 /// Coordinates leases inside a single process.
 /// </summary>
-public sealed class LocalPangoLeaseProvider : IPangoLeaseProvider
+public sealed class LocalPangoLeaseProvider : IPangoLeaseReservationProvider
 {
     private readonly object _resourcesSync = new();
     private readonly Dictionary<string, LocalLeaseResource> _resources = new(StringComparer.Ordinal);
@@ -36,14 +36,43 @@ public sealed class LocalPangoLeaseProvider : IPangoLeaseProvider
 
         try
         {
-            var acquired = await state.Gate
-                .WaitAsync(effectiveOptions.AcquisitionTimeout, cancellationToken)
-                .ConfigureAwait(false);
+            var deadline = effectiveOptions.AcquisitionTimeout == Timeout.InfiniteTimeSpan
+                ? (DateTimeOffset?)null
+                : _timeProvider.GetUtcNow().Add(effectiveOptions.AcquisitionTimeout);
 
-            if (!acquired)
+            while (true)
             {
-                ReleaseReference(resource, state);
-                return null;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                lock (state.ReservationsSync)
+                {
+                    if (state.Reservations.Count == 0 && state.Gate.Wait(0))
+                    {
+                        return new LocalPangoLease(
+                            this,
+                            state,
+                            resource,
+                            NextFencingToken(),
+                            effectiveOptions.LeaseDuration,
+                            _timeProvider);
+                    }
+                }
+
+                var now = _timeProvider.GetUtcNow();
+                if (deadline is not null && deadline.Value <= now)
+                {
+                    ReleaseReference(resource, state);
+                    return null;
+                }
+
+                var delay = deadline is null
+                    ? effectiveOptions.RetryInterval
+                    : deadline.Value - now;
+
+                await Task.Delay(
+                    delay < effectiveOptions.RetryInterval ? delay : effectiveOptions.RetryInterval,
+                    _timeProvider,
+                    cancellationToken).ConfigureAwait(false);
             }
         }
         catch
@@ -51,21 +80,82 @@ public sealed class LocalPangoLeaseProvider : IPangoLeaseProvider
             ReleaseReference(resource, state);
             throw;
         }
-
-        var fencingToken = NextFencingToken();
-        return new LocalPangoLease(
-            this,
-            state,
-            resource,
-            fencingToken,
-            effectiveOptions.LeaseDuration,
-            _timeProvider);
     }
 
     internal void CompleteLease(string resource, LocalLeaseResource state)
     {
         state.Gate.Release();
         ReleaseReference(resource, state);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<IPangoLeaseReservation> ReserveAsync(
+        string resource,
+        PangoLeaseOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(resource);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var effectiveOptions = options ?? PangoLeaseOptions.Default;
+        effectiveOptions.Validate();
+        var state = AddReference(resource);
+        var reservation = new LocalPangoLeaseReservation(this, state, resource, effectiveOptions, _timeProvider);
+
+        lock (state.ReservationsSync)
+        {
+            state.Reservations.AddLast(reservation);
+        }
+
+        return ValueTask.FromResult<IPangoLeaseReservation>(reservation);
+    }
+
+    internal IPangoLease? TryAcquireReservation(
+        LocalPangoLeaseReservation reservation,
+        LocalLeaseResource state,
+        string resource,
+        PangoLeaseOptions options)
+    {
+        lock (state.ReservationsSync)
+        {
+            if (!ReferenceEquals(state.Reservations.First!.Value, reservation) || !state.Gate.Wait(0))
+            {
+                return null;
+            }
+
+            state.Reservations.RemoveFirst();
+        }
+
+        return new LocalPangoLease(
+            this,
+            state,
+            resource,
+            NextFencingToken(),
+            options.LeaseDuration,
+            _timeProvider);
+    }
+
+    internal bool RenewReservation(LocalPangoLeaseReservation reservation, LocalLeaseResource state)
+    {
+        lock (state.ReservationsSync)
+        {
+            return state.Reservations.Contains(reservation);
+        }
+    }
+
+    internal void CancelReservation(LocalPangoLeaseReservation reservation, LocalLeaseResource state, string resource)
+    {
+        var removed = false;
+
+        lock (state.ReservationsSync)
+        {
+            removed = state.Reservations.Remove(reservation);
+        }
+
+        if (removed)
+        {
+            ReleaseReference(resource, state);
+        }
     }
 
     private LocalLeaseResource AddReference(string resource)
@@ -107,6 +197,10 @@ public sealed class LocalPangoLeaseProvider : IPangoLeaseProvider
 internal sealed class LocalLeaseResource
 {
     public SemaphoreSlim Gate { get; } = new(initialCount: 1, maxCount: 1);
+
+    public object ReservationsSync { get; } = new();
+
+    public LinkedList<LocalPangoLeaseReservation> Reservations { get; } = new();
 
     public int ReferenceCount;
 }

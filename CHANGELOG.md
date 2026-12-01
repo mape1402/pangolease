@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Bounded acquisition through `AcquisitionTimeout` for Redis, SQL Server, and MongoDB, matching Local semantics.
+- `AcquireAsync`, which turns an exhausted nullable acquisition into a typed timeout.
+- Durable FIFO reservations through `IPangoLeaseReservationProvider` and `IPangoLeaseReservation`.
+- Atomic reservation queues for Redis, SQL Server, and MongoDB, plus an in-process Local queue.
+- Functional FIFO tests against real Redis, SQL Server, and MongoDB providers and queue mode in the distributed sample.
+
 ## [v1.0.1] - 2026-11-30
 
 ### Added
