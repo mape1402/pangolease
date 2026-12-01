@@ -12,6 +12,8 @@ PangoLease is a .NET library for local and distributed coordination. It offers a
 
 PangoLease is not a load balancer, proxy, task runner, or messaging system. Its job is concurrency: who may enter, for how long, and how the application learns that ownership has been lost.
 
+PangoLease is **DI-first**. Register a provider once in the host and consume `IPangoLeaseProvider` or `IPangoLeaseReservationProvider` through constructor injection. Direct constructors remain available for console tools, tests, and bespoke composition.
+
 > **Distributed coordination, guarded by design.**
 
 ## Packages
@@ -110,7 +112,7 @@ FIFO applies to live reservations accepted by the same provider. A canceled or d
 
 ## Getting Started
 
-Choose the provider that matches the scope of coordination. Every provider uses the same `IPangoLeaseProvider` contract and returns an `IAsyncDisposable` lease.
+Choose the provider that matches the scope of coordination. Every provider uses the same `IPangoLeaseProvider` contract and returns an `IAsyncDisposable` lease. In a hosted application, register it during composition and inject the contract where protected work runs.
 
 ### 1. Local coordination
 
@@ -120,27 +122,36 @@ Install the core package:
 dotnet add package PangoLease
 ```
 
-Use `LocalPangoLeaseProvider` when all contenders live in one process:
+Use the local provider when all contenders live in one process:
 
 ```csharp
 using PangoLease;
-using PangoLease.Local;
+using PangoLease.DependencyInjection;
 
-var provider = new LocalPangoLeaseProvider();
+builder.Services.AddPangoLeaseLocal();
+```
 
-await using var lease = await provider.TryAcquireAsync(
-    "invoice:4815",
-    new PangoLeaseOptions
-    {
-        AcquisitionTimeout = TimeSpan.FromSeconds(5),
-        LeaseDuration = TimeSpan.FromSeconds(30)
-    },
-    cancellationToken: cancellationToken);
+Then inject the contract instead of constructing a provider inside application code:
 
-if (lease is not null && lease.IsHeld)
+```csharp
+public sealed class InvoiceProcessor(IPangoLeaseProvider provider)
 {
-    // Only the current lease owner may execute this critical section.
-    await ProcessInvoiceAsync(cancellationToken);
+    public async Task ProcessAsync(CancellationToken cancellationToken)
+    {
+        await using var lease = await provider.TryAcquireAsync(
+            "invoice:4815",
+            new PangoLeaseOptions
+            {
+                AcquisitionTimeout = TimeSpan.FromSeconds(5),
+                LeaseDuration = TimeSpan.FromSeconds(30)
+            },
+            cancellationToken);
+
+        if (lease is not null && lease.IsHeld)
+        {
+            await ProcessInvoiceAsync(cancellationToken);
+        }
+    }
 }
 ```
 
@@ -153,21 +164,13 @@ dotnet add package PangoLease.Redis
 ```
 
 ```csharp
-using PangoLease.Redis;
+using PangoLease.DependencyInjection;
 using StackExchange.Redis;
 
-using var multiplexer = await ConnectionMultiplexer.ConnectAsync("localhost:6379");
-var provider = new RedisPangoLeaseProvider(multiplexer);
-
-await using var lease = await provider.TryAcquireAsync(
-    "jobs:monthly-close",
-    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromSeconds(30) },
-    cancellationToken);
-
-if (lease is not null)
-{
-    await RunMonthlyCloseAsync(lease.FencingToken, cancellationToken);
-}
+builder.Services.AddSingleton<IConnectionMultiplexer>(
+    _ => ConnectionMultiplexer.Connect("localhost:6379"));
+builder.Services.AddPangoLeaseRedis(
+    serviceProvider => serviceProvider.GetRequiredService<IConnectionMultiplexer>());
 ```
 
 Redis leases use atomic scripts, owner IDs, expirations, and fencing tokens. The protected resource must validate the fencing token before accepting a write.
@@ -182,21 +185,12 @@ dotnet add package PangoLease.MongoDB
 
 ```csharp
 using MongoDB.Driver;
-using PangoLease.MongoDB;
+using PangoLease.DependencyInjection;
 
 var client = new MongoClient("mongodb://localhost:27017");
-var database = client.GetDatabase("PangoLease");
-var provider = new MongoPangoLeaseProvider(database);
-
-await using var lease = await provider.TryAcquireAsync(
-    "jobs:rebuild-index",
-    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromSeconds(30) },
-    cancellationToken);
-
-if (lease is not null)
-{
-    await RebuildIndexAsync(lease.FencingToken, cancellationToken);
-}
+builder.Services.AddSingleton<IMongoDatabase>(client.GetDatabase("PangoLease"));
+builder.Services.AddPangoLeaseMongoDB(
+    serviceProvider => serviceProvider.GetRequiredService<IMongoDatabase>());
 ```
 
 MongoDB uses an atomic update pipeline and the database server's `$$NOW` timestamp, so expiration is not calculated from the application host's wall clock. Releasing a lease expires its document while retaining its fencing-token sequence.
@@ -204,8 +198,8 @@ MongoDB uses an atomic update pipeline and the database server's `$$NOW` timesta
 MongoDB standalone is supported in `Standard` mode. For a production deployment that must retain leases across primary failover, use a replica set, include its replica-set name in the connection string, and explicitly require majority acknowledgement:
 
 ```csharp
-var provider = new MongoPangoLeaseProvider(
-    new MongoClient("mongodb://mongo-1,mongo-2,mongo-3/?replicaSet=rs0")
+builder.Services.AddPangoLeaseMongoDB(
+    _ => new MongoClient("mongodb://mongo-1,mongo-2,mongo-3/?replicaSet=rs0")
         .GetDatabase("PangoLease"),
     providerOptions: new MongoPangoLeaseProviderOptions
     {
@@ -224,6 +218,7 @@ dotnet add package PangoLease.SqlServer
 ```
 
 ```csharp
+using PangoLease.DependencyInjection;
 using PangoLease.SqlServer;
 
 var connectionString = configuration.GetConnectionString("PangoLease")!;
@@ -232,17 +227,7 @@ await SqlServerPangoLeaseSchema.EnsureCreatedAsync(
     connectionString,
     cancellationToken);
 
-var provider = new SqlServerPangoLeaseProvider(connectionString);
-
-await using var lease = await provider.TryAcquireAsync(
-    "migrations:tenant-a",
-    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromMinutes(1) },
-    cancellationToken);
-
-if (lease is not null)
-{
-    await RunTenantMigrationAsync(lease.FencingToken, cancellationToken);
-}
+builder.Services.AddPangoLeaseSqlServer(connectionString);
 ```
 
 The SQL Server provider stores the current owner, expiry, and fencing token in `dbo.PangoLeases`. Releasing a lease expires it while preserving the token sequence for the next owner.
@@ -257,23 +242,20 @@ dotnet add package PangoLease.Postgres
 ```
 
 ```csharp
+using Npgsql;
+using PangoLease.DependencyInjection;
 using PangoLease.Postgres;
 
 var connectionString = configuration.GetConnectionString("PangoLease")!;
 
-await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString, cancellationToken);
+var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
+// Configure tracing, type mappings, TLS, or other Npgsql host settings here.
+var dataSource = dataSourceBuilder.Build();
 
-var provider = new PostgresPangoLeaseProvider(connectionString);
+await PostgresPangoLeaseSchema.EnsureCreatedAsync(dataSource, cancellationToken);
 
-await using var lease = await provider.TryAcquireAsync(
-    "migrations:tenant-a",
-    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromMinutes(1) },
-    cancellationToken);
-
-if (lease is not null)
-{
-    await RunTenantMigrationAsync(lease.FencingToken, cancellationToken);
-}
+builder.Services.AddSingleton(dataSource);
+builder.Services.AddPangoLeasePostgres();
 ```
 
 `PangoLease.Postgres` uses direct Npgsql commands, PostgreSQL server time, and a transaction-scoped advisory lock for each resource. The schema initializer creates both `"PangoLeases"` and `"PangoLeaseReservations"`; releases preserve the resource's fencing-token sequence.
@@ -283,18 +265,43 @@ if (lease is not null)
 CrowCast complements a provider with membership-aware, eventually consistent observations. It is never the source of truth for lease ownership, fencing tokens, or FIFO order. Configure the CrowCast message contract, then decorate the provider you already trust:
 
 ```csharp
-using CrowCast;
 using CrowCast.DependencyInjection;
 using PangoLease.CrowCast;
+using PangoLease.DependencyInjection;
+using PangoLease.Postgres;
 
 var crowCastBuilder = services.AddCrowCast();
 crowCastBuilder.AddPangoLeaseLifecycleMessages();
 
-var authoritativeProvider = new PostgresPangoLeaseProvider(connectionString);
-IPangoLeaseProvider observedProvider = authoritativeProvider.WithCrowCast(crowCast);
+services.AddPangoLeasePostgres(connectionString);
+services.AddPangoLeaseCrowCast<PostgresPangoLeaseProvider>();
 ```
 
 The decorator broadcasts `Reserved`, `Acquired`, `Renewed`, `Released`, `Lost`, and `ReservationCanceled` events. Publication is deliberately fail-open: if a peer is unavailable or a CrowCast publication fails, the lease returned by Redis, PostgreSQL, SQL Server, MongoDB, or another wrapped provider remains governed solely by that provider.
+
+### Multiple providers and host-level connection configuration
+
+All registrations are singleton because a provider represents shared coordination state. Redis and MongoDB accept native client/database instances or host factories. SQL Server and PostgreSQL additionally accept `DbDataSource` and `Func<IServiceProvider, DbConnection>` overloads, so the host controls pooling, TLS, diagnostics, authentication, and connection lifetime.
+
+For more than one provider in the same host, use keyed registrations and resolve the desired contract by key:
+
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using PangoLease.DependencyInjection;
+
+services.AddKeyedPangoLeasePostgres(
+    "billing",
+    _ => new NpgsqlConnection(configuration.GetConnectionString("BillingLease")!));
+
+services.AddKeyedPangoLeasePostgres(
+    "reporting",
+    _ => new NpgsqlConnection(configuration.GetConnectionString("ReportingLease")!));
+
+var billingLeases = serviceProvider.GetRequiredKeyedService<IPangoLeaseProvider>("billing");
+```
+
+The host selects configuration; application services depend only on `IPangoLeaseProvider` or `IPangoLeaseReservationProvider`. Direct constructors remain useful for a CLI, a short-lived script, or a test, but are no longer the recommended hosted-application path.
 
 ### 7. React to lost ownership
 

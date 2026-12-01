@@ -1,5 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using PangoLease;
+using PangoLease.DependencyInjection;
 using PangoLease.MongoDB;
 using PangoLease.Postgres;
 using PangoLease.Redis;
@@ -29,7 +31,8 @@ if (string.IsNullOrWhiteSpace(redisConnectionString)
 if (!string.IsNullOrWhiteSpace(mongoConnectionString))
 {
     var database = new MongoClient(mongoConnectionString).GetDatabase(mongoDatabaseName);
-    var provider = new MongoPangoLeaseProvider(
+    var services = new ServiceCollection();
+    services.AddPangoLeaseMongoDB(
         database,
         providerOptions: new MongoPangoLeaseProviderOptions
         {
@@ -37,28 +40,35 @@ if (!string.IsNullOrWhiteSpace(mongoConnectionString))
                 ? MongoPangoLeaseGuarantee.MajorityReplicaSet
                 : MongoPangoLeaseGuarantee.Standard
         });
-    await RunAsync("MongoDB", provider, useQueue);
+    using var serviceProvider = services.BuildServiceProvider();
+    await RunAsync("MongoDB", serviceProvider.GetRequiredService<IPangoLeaseProvider>(), useQueue);
 }
 
 if (!string.IsNullOrWhiteSpace(redisConnectionString))
 {
     using var multiplexer = await ConnectionMultiplexer.ConnectAsync(redisConnectionString);
-    var provider = new RedisPangoLeaseProvider(multiplexer);
-    await RunAsync("Redis", provider, useQueue);
+    var services = new ServiceCollection();
+    services.AddPangoLeaseRedis(multiplexer);
+    using var serviceProvider = services.BuildServiceProvider();
+    await RunAsync("Redis", serviceProvider.GetRequiredService<IPangoLeaseProvider>(), useQueue);
 }
 
 if (!string.IsNullOrWhiteSpace(sqlServerConnectionString))
 {
     await SqlServerPangoLeaseSchema.EnsureCreatedAsync(sqlServerConnectionString);
-    var provider = new SqlServerPangoLeaseProvider(sqlServerConnectionString);
-    await RunAsync("SQL Server", provider, useQueue);
+    var services = new ServiceCollection();
+    services.AddPangoLeaseSqlServer(sqlServerConnectionString);
+    using var serviceProvider = services.BuildServiceProvider();
+    await RunAsync("SQL Server", serviceProvider.GetRequiredService<IPangoLeaseProvider>(), useQueue);
 }
 
 if (!string.IsNullOrWhiteSpace(postgresConnectionString))
 {
     await PostgresPangoLeaseSchema.EnsureCreatedAsync(postgresConnectionString);
-    var provider = new PostgresPangoLeaseProvider(postgresConnectionString);
-    await RunAsync("PostgreSQL", provider, useQueue);
+    var services = new ServiceCollection();
+    services.AddPangoLeasePostgres(postgresConnectionString);
+    using var serviceProvider = services.BuildServiceProvider();
+    await RunAsync("PostgreSQL", serviceProvider.GetRequiredService<IPangoLeaseProvider>(), useQueue);
 }
 
 static async Task RunAsync(string backend, IPangoLeaseProvider provider, bool useQueue)

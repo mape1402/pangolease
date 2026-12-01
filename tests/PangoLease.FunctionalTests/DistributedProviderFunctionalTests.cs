@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
+using Npgsql;
+using PangoLease.DependencyInjection;
 using PangoLease.MongoDB;
 using PangoLease.Postgres;
 using PangoLease.Redis;
@@ -177,8 +180,10 @@ public sealed class DistributedProviderFunctionalTests
     public async Task Postgres_allows_one_owner_renews_and_increments_the_fencing_token()
     {
         var connectionString = Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING")!;
-        await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString);
-        var provider = new PostgresPangoLeaseProvider(connectionString);
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await PostgresPangoLeaseSchema.EnsureCreatedAsync(dataSource);
+        using var serviceProvider = CreatePostgresServiceProvider(dataSource);
+        var provider = serviceProvider.GetRequiredService<IPangoLeaseReservationProvider>();
         var resource = $"functional:{Guid.NewGuid():N}";
         var first = await provider.TryAcquireAsync(resource);
         var denied = await provider.TryAcquireAsync(resource);
@@ -198,8 +203,10 @@ public sealed class DistributedProviderFunctionalTests
     public async Task Postgres_reservations_are_fifo_and_block_unreserved_bypass_attempts()
     {
         var connectionString = Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING")!;
-        await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString);
-        var provider = new PostgresPangoLeaseProvider(connectionString);
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await PostgresPangoLeaseSchema.EnsureCreatedAsync(dataSource);
+        using var serviceProvider = CreatePostgresServiceProvider(dataSource);
+        var provider = serviceProvider.GetRequiredService<IPangoLeaseReservationProvider>();
         var resource = $"functional:{Guid.NewGuid():N}";
         await using var holder = await provider.TryAcquireAsync(resource);
         await using var firstReservation = await provider.ReserveAsync(resource, QueueOptions());
@@ -223,6 +230,14 @@ public sealed class DistributedProviderFunctionalTests
         RetryInterval = TimeSpan.FromMilliseconds(25),
         ReservationDuration = TimeSpan.FromSeconds(20)
     };
+
+    private static ServiceProvider CreatePostgresServiceProvider(NpgsqlDataSource dataSource)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(dataSource);
+        services.AddPangoLeasePostgres();
+        return services.BuildServiceProvider();
+    }
 }
 
 public sealed class RedisFactAttribute : FactAttribute
