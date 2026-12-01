@@ -23,6 +23,22 @@ public sealed class SqlServerPangoLeaseProvider : IPangoLeaseReservationProvider
     {
     }
 
+    /// <summary>
+    /// Initializes a provider backed by a host-configured data source.
+    /// </summary>
+    public SqlServerPangoLeaseProvider(DbDataSource dataSource, TimeProvider? timeProvider = null)
+        : this(CreateStore(dataSource), timeProvider)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a provider that obtains a fresh connection from the supplied factory for every operation.
+    /// </summary>
+    public SqlServerPangoLeaseProvider(Func<DbConnection> connectionFactory, TimeProvider? timeProvider = null)
+        : this(new SqlServerLeaseStore(connectionFactory), timeProvider)
+    {
+    }
+
     internal SqlServerPangoLeaseProvider(ISqlServerLeaseStore store, TimeProvider? timeProvider = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -115,6 +131,12 @@ public sealed class SqlServerPangoLeaseProvider : IPangoLeaseReservationProvider
                 resource,
                 options.LeaseDuration,
                 _timeProvider);
+    }
+
+    private static SqlServerLeaseStore CreateStore(DbDataSource dataSource)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        return new SqlServerLeaseStore(dataSource.CreateConnection);
     }
 }
 
@@ -473,7 +495,19 @@ public static class SqlServerPangoLeaseSchema
         return EnsureCreatedAsync(() => new SqlConnection(connectionString), cancellationToken);
     }
 
-    internal static async ValueTask EnsureCreatedAsync(
+    /// <summary>
+    /// Creates the schema through a host-configured data source.
+    /// </summary>
+    public static ValueTask EnsureCreatedAsync(DbDataSource dataSource, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        return EnsureCreatedAsync(dataSource.CreateConnection, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates the schema through a connection factory.
+    /// </summary>
+    public static async ValueTask EnsureCreatedAsync(
         Func<DbConnection> connectionFactory,
         CancellationToken cancellationToken = default)
     {

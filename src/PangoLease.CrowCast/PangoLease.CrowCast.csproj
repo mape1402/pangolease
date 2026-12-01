@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PangoLease\PangoLease.csproj" />
     <PackageReference Include="CrowCast" Version="1.1.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
   </ItemGroup>
 
 </Project>
