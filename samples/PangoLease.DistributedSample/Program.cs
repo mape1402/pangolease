@@ -1,12 +1,14 @@
 using MongoDB.Driver;
 using PangoLease;
 using PangoLease.MongoDB;
+using PangoLease.Postgres;
 using PangoLease.Redis;
 using PangoLease.SqlServer;
 using StackExchange.Redis;
 
 var redisConnectionString = Environment.GetEnvironmentVariable("PANGOLEASE_REDIS_CONNECTION_STRING");
 var sqlServerConnectionString = Environment.GetEnvironmentVariable("PANGOLEASE_SQLSERVER_CONNECTION_STRING");
+var postgresConnectionString = Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING");
 var mongoConnectionString = Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_CONNECTION_STRING");
 var mongoDatabaseName = Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_DATABASE") ?? "PangoLeaseSample";
 var mongoMajorityReplicaSet = string.Equals(
@@ -17,9 +19,10 @@ var useQueue = args.Contains("--queue", StringComparer.OrdinalIgnoreCase);
 
 if (string.IsNullOrWhiteSpace(redisConnectionString)
     && string.IsNullOrWhiteSpace(sqlServerConnectionString)
+    && string.IsNullOrWhiteSpace(postgresConnectionString)
     && string.IsNullOrWhiteSpace(mongoConnectionString))
 {
-    Console.WriteLine("Set PANGOLEASE_MONGODB_CONNECTION_STRING, PANGOLEASE_REDIS_CONNECTION_STRING, and/or PANGOLEASE_SQLSERVER_CONNECTION_STRING to run this sample.");
+    Console.WriteLine("Set PANGOLEASE_MONGODB_CONNECTION_STRING, PANGOLEASE_POSTGRES_CONNECTION_STRING, PANGOLEASE_REDIS_CONNECTION_STRING, and/or PANGOLEASE_SQLSERVER_CONNECTION_STRING to run this sample.");
     return;
 }
 
@@ -49,6 +52,13 @@ if (!string.IsNullOrWhiteSpace(sqlServerConnectionString))
     await SqlServerPangoLeaseSchema.EnsureCreatedAsync(sqlServerConnectionString);
     var provider = new SqlServerPangoLeaseProvider(sqlServerConnectionString);
     await RunAsync("SQL Server", provider, useQueue);
+}
+
+if (!string.IsNullOrWhiteSpace(postgresConnectionString))
+{
+    await PostgresPangoLeaseSchema.EnsureCreatedAsync(postgresConnectionString);
+    var provider = new PostgresPangoLeaseProvider(postgresConnectionString);
+    await RunAsync("PostgreSQL", provider, useQueue);
 }
 
 static async Task RunAsync(string backend, IPangoLeaseProvider provider, bool useQueue)

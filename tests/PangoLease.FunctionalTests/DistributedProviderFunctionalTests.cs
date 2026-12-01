@@ -1,5 +1,6 @@
 using MongoDB.Driver;
 using PangoLease.MongoDB;
+using PangoLease.Postgres;
 using PangoLease.Redis;
 using PangoLease.SqlServer;
 using StackExchange.Redis;
@@ -172,6 +173,51 @@ public sealed class DistributedProviderFunctionalTests
         Assert.True(second.FencingToken > first.FencingToken);
     }
 
+    [PostgresFact]
+    public async Task Postgres_allows_one_owner_renews_and_increments_the_fencing_token()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING")!;
+        await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString);
+        var provider = new PostgresPangoLeaseProvider(connectionString);
+        var resource = $"functional:{Guid.NewGuid():N}";
+        var first = await provider.TryAcquireAsync(resource);
+        var denied = await provider.TryAcquireAsync(resource);
+
+        Assert.NotNull(first);
+        Assert.Null(denied);
+
+        await first!.RenewAsync();
+        await first.ReleaseAsync();
+        await using var second = await provider.TryAcquireAsync(resource);
+
+        Assert.NotNull(second);
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
+    [PostgresFact]
+    public async Task Postgres_reservations_are_fifo_and_block_unreserved_bypass_attempts()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING")!;
+        await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString);
+        var provider = new PostgresPangoLeaseProvider(connectionString);
+        var resource = $"functional:{Guid.NewGuid():N}";
+        await using var holder = await provider.TryAcquireAsync(resource);
+        await using var firstReservation = await provider.ReserveAsync(resource, QueueOptions());
+        await using var secondReservation = await provider.ReserveAsync(resource, QueueOptions());
+
+        Assert.Null(await provider.TryAcquireAsync(resource));
+        var firstTask = firstReservation.AcquireAsync().AsTask();
+        var secondTask = secondReservation.AcquireAsync().AsTask();
+        await holder!.ReleaseAsync();
+
+        await using var first = await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(secondTask.IsCompleted);
+        await first.ReleaseAsync();
+        await using var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
     private static PangoLeaseOptions QueueOptions() => new()
     {
         RetryInterval = TimeSpan.FromMilliseconds(25),
@@ -230,6 +276,17 @@ public sealed class SqlServerFactAttribute : FactAttribute
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_SQLSERVER_CONNECTION_STRING")))
         {
             Skip = "Set PANGOLEASE_SQLSERVER_CONNECTION_STRING to run SQL Server functional tests.";
+        }
+    }
+}
+
+public sealed class PostgresFactAttribute : FactAttribute
+{
+    public PostgresFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PANGOLEASE_POSTGRES_CONNECTION_STRING")))
+        {
+            Skip = "Set PANGOLEASE_POSTGRES_CONNECTION_STRING to run PostgreSQL functional tests.";
         }
     }
 }

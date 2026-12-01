@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PangoLease.MongoDB\PangoLease.MongoDB.csproj" />
+    <ProjectReference Include="..\..\src\PangoLease.Postgres\PangoLease.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PangoLease.Redis\PangoLease.Redis.csproj" />
     <ProjectReference Include="..\..\src\PangoLease.SqlServer\PangoLease.SqlServer.csproj" />
   </ItemGroup>
