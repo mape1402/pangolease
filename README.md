@@ -1,9 +1,9 @@
 # PangoLease
 
 [![Build](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
-[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
 [![NuGet](https://img.shields.io/nuget/v/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
 [![Downloads](https://img.shields.io/nuget/dt/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
+[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
 ![License](https://img.shields.io/github/license/mape1402/pangolease.svg)
 
 ![PangoLease distributed coordination](assets/readme-hero.png)
@@ -19,8 +19,10 @@ PangoLease is not a load balancer, proxy, task runner, or messaging system. Its 
 ```bash
 dotnet add package PangoLease
 dotnet add package PangoLease.MongoDB
+dotnet add package PangoLease.Postgres
 dotnet add package PangoLease.Redis
 dotnet add package PangoLease.SqlServer
+dotnet add package PangoLease.CrowCast
 ```
 
 - `PangoLease`: public coordination contracts plus the in-process `LocalPangoLeaseProvider`.
@@ -29,9 +31,10 @@ Provider packages are separate and composable:
 
 - `PangoLease.Redis`: distributed leases backed by Redis scripts, TTLs, owner IDs, and fencing tokens.
 - `PangoLease.MongoDB`: document-backed distributed leases with server-time expiry and monotonic fencing tokens.
+- `PangoLease.Postgres`: PostgreSQL-backed distributed leases and durable FIFO reservations using native Npgsql commands.
 - `PangoLease.SqlServer`: table-backed SQL Server leases with serializable acquisition, TTLs, and fencing tokens.
-- `PangoLease.Postgres` and `PangoLease.MySql`: planned database-backed coordination.
-- `PangoLease.Gossip`: membership and node-discovery support; never the sole authority for strict exclusion.
+- `PangoLease.CrowCast`: optional, fail-open lifecycle broadcasts over CrowCast. It never grants, revokes, or orders leases.
+- `PangoLease.MySql`: planned database-backed coordination.
 - `PangoLease.Consensus`: future adapters for consensus systems such as etcd, Consul, or ZooKeeper.
 
 ## Concepts
@@ -53,7 +56,7 @@ PangoLease intentionally separates an immediate lease attempt, bounded waiting, 
 | Required acquisition | `AcquireAsync` | A non-null lease, or `PangoLeaseAcquisitionTimeoutException`. |
 | Fair durable turn | `ReserveAsync` then `AcquireAsync` | A reservation ticket first; a lease only when that ticket reaches the queue head. |
 
-`AcquisitionTimeout` is honored by Local, Redis, SQL Server, and MongoDB. `RetryInterval` controls asynchronous polling while contention exists. There is no blocked thread and no busy loop.
+`AcquisitionTimeout` is honored by Local, Redis, SQL Server, PostgreSQL, and MongoDB. `RetryInterval` controls asynchronous polling while contention exists. There is no blocked thread and no busy loop.
 
 Use `TryAcquireAsync` when skipping work is legitimate:
 
@@ -101,7 +104,7 @@ await ProcessOrderAsync(lease.FencingToken, cancellationToken);
 
 A reservation is never authorization to execute. It is a provider-owned ticket; only the lease returned by `AcquireAsync` owns the resource. Disposing or canceling a pending reservation removes its ticket. While a live reservation exists, immediate acquisitions do not bypass the queue.
 
-Redis persists ticket order and liveness in cluster-keyed sorted sets and promotes the head with an atomic Lua script. SQL Server persists tickets in `dbo.PangoLeaseReservations` and promotes them inside a serializable transaction. MongoDB keeps a resource's live ticket list in the same atomically updated document as its lease, using server time. Local uses an in-memory queue and therefore coordinates only one process.
+Redis persists ticket order and liveness in cluster-keyed sorted sets and promotes the head with an atomic Lua script. SQL Server persists tickets in `dbo.PangoLeaseReservations` and promotes them inside a serializable transaction. PostgreSQL persists tickets in `"PangoLeaseReservations"` and serializes each resource with a transaction-scoped advisory lock. MongoDB keeps a resource's live ticket list in the same atomically updated document as its lease, using server time. Local uses an in-memory queue and therefore coordinates only one process.
 
 FIFO applies to live reservations accepted by the same provider. A canceled or dead participant is removed or expires after `ReservationDuration`; no queue can promise exactly-once execution. CrowCast/Gossip is deliberately not an authority for ticket order or lease ownership.
 
@@ -245,7 +248,55 @@ if (lease is not null)
 The SQL Server provider stores the current owner, expiry, and fencing token in `dbo.PangoLeases`. Releasing a lease expires it while preserving the token sequence for the next owner.
 `EnsureCreatedAsync` also creates `dbo.PangoLeaseReservations`, required for durable fair reservations.
 
-### 5. React to lost ownership
+### 5. PostgreSQL coordination
+
+Install the PostgreSQL provider, create its schema once during deployment, then use it through the same lease contract:
+
+```bash
+dotnet add package PangoLease.Postgres
+```
+
+```csharp
+using PangoLease.Postgres;
+
+var connectionString = configuration.GetConnectionString("PangoLease")!;
+
+await PostgresPangoLeaseSchema.EnsureCreatedAsync(connectionString, cancellationToken);
+
+var provider = new PostgresPangoLeaseProvider(connectionString);
+
+await using var lease = await provider.TryAcquireAsync(
+    "migrations:tenant-a",
+    new PangoLeaseOptions { LeaseDuration = TimeSpan.FromMinutes(1) },
+    cancellationToken);
+
+if (lease is not null)
+{
+    await RunTenantMigrationAsync(lease.FencingToken, cancellationToken);
+}
+```
+
+`PangoLease.Postgres` uses direct Npgsql commands, PostgreSQL server time, and a transaction-scoped advisory lock for each resource. The schema initializer creates both `"PangoLeases"` and `"PangoLeaseReservations"`; releases preserve the resource's fencing-token sequence.
+
+### 6. CrowCast lifecycle broadcasts
+
+CrowCast complements a provider with membership-aware, eventually consistent observations. It is never the source of truth for lease ownership, fencing tokens, or FIFO order. Configure the CrowCast message contract, then decorate the provider you already trust:
+
+```csharp
+using CrowCast;
+using CrowCast.DependencyInjection;
+using PangoLease.CrowCast;
+
+var crowCastBuilder = services.AddCrowCast();
+crowCastBuilder.AddPangoLeaseLifecycleMessages();
+
+var authoritativeProvider = new PostgresPangoLeaseProvider(connectionString);
+IPangoLeaseProvider observedProvider = authoritativeProvider.WithCrowCast(crowCast);
+```
+
+The decorator broadcasts `Reserved`, `Acquired`, `Renewed`, `Released`, `Lost`, and `ReservationCanceled` events. Publication is deliberately fail-open: if a peer is unavailable or a CrowCast publication fails, the lease returned by Redis, PostgreSQL, SQL Server, MongoDB, or another wrapped provider remains governed solely by that provider.
+
+### 7. React to lost ownership
 
 Never continue protected work after ownership is lost. `LostToken` is canceled when expiration or a failed renewal makes the handle unsafe:
 
@@ -323,6 +374,8 @@ PangoLease makes backend guarantees explicit. A provider's transport is not an i
 | MongoDB (standard) | Development, tests, or a single central MongoDB instance | A standalone server cannot retain a majority-confirmed lease through primary failover. |
 | MongoDB (majority replica set) | Production distributed jobs that use MongoDB replica sets | Requires replica-set discovery and `MajorityReplicaSet`; still validate fencing tokens at the protected resource. |
 | Redis | Low-latency distributed jobs and idempotent operations | Use fencing tokens; a TTL alone is not sufficient. |
+| PostgreSQL | Services that already depend on PostgreSQL and need durable lease and FIFO queue state | Uses server time, transaction-scoped per-resource advisory locks, and fencing tokens. |
+| SQL Server | Services that already depend on SQL Server and need durable lease and FIFO queue state | Uses serializable transactions and fencing tokens. |
 | Database | Work already protected by the same database transaction or connection | Document whether the lock is connection-, transaction-, or time-scoped. |
 | Consensus | Leader election and high-value resources | Preserves safety during partitions by sacrificing availability when necessary. |
 | Gossip | Membership, discovery, health, and capacity signals | It is eventually consistent and is not a strict mutex authority. |
@@ -341,11 +394,11 @@ PangoLease.Redis
 PangoLease.MongoDB
     └─ Distributed leases backed by atomic MongoDB document updates.
 
-PangoLease.SqlServer / PangoLease.Postgres / PangoLease.MySql
+PangoLease.SqlServer / PangoLease.Postgres
     └─ Database-backed leases and locks.
 
-PangoLease.Gossip
-    └─ Membership and discovery; not the authority of exclusion.
+PangoLease.CrowCast
+    └─ Advisory lifecycle broadcast; never the authority of exclusion.
 
 PangoLease.Consensus
     └─ Future consensus-provider adapters.
@@ -389,7 +442,7 @@ PangoLease.Consensus
 
 ## Status
 
-The `v1.0.1` release scope comprises `PangoLease`, `PangoLease.MongoDB`, `PangoLease.Redis`, and `PangoLease.SqlServer`. They are covered by unit tests and exercised against real providers. PostgreSQL, MySQL, Gossip, and consensus providers remain future packages.
+`PangoLease`, `PangoLease.MongoDB`, `PangoLease.Postgres`, `PangoLease.Redis`, and `PangoLease.SqlServer` are covered by unit tests. Redis, SQL Server, MongoDB, and PostgreSQL have functional tests against real providers. `PangoLease.CrowCast` is an optional advisory integration, not a consensus or locking backend. MySQL and consensus-provider adapters remain future packages.
 
 ## Development
 
@@ -399,11 +452,11 @@ PangoLease targets .NET 8, .NET 9, and .NET 10.
 dotnet test PangoLease.sln
 ```
 
-The test project enforces at least 99% line coverage and 99% branch coverage.
+The test project enforces 100% line coverage and 100% branch coverage.
 
 ## Distributed Provider Sample
 
-Run the MongoDB, Redis, and/or SQL Server provider against real infrastructure by setting the relevant connection strings, then running:
+Run the MongoDB, PostgreSQL, Redis, and/or SQL Server provider against real infrastructure by setting the relevant connection strings, then running:
 
 ```bash
 dotnet run --project samples/PangoLease.DistributedSample
@@ -412,11 +465,12 @@ dotnet run --project samples/PangoLease.DistributedSample
 ```powershell
 $env:PANGOLEASE_MONGODB_CONNECTION_STRING = "mongodb://localhost:27017"
 $env:PANGOLEASE_MONGODB_DATABASE = "PangoLeaseSample"
+$env:PANGOLEASE_POSTGRES_CONNECTION_STRING = "Host=localhost;Port=5432;Database=pangolease;Username=postgres;Password=postgres"
 $env:PANGOLEASE_REDIS_CONNECTION_STRING = "localhost:6379"
 $env:PANGOLEASE_SQLSERVER_CONNECTION_STRING = "Server=localhost;Database=PangoLease;Integrated Security=true;TrustServerCertificate=true"
 ```
 
-To run the MongoDB sample with replica-set majority guarantees, set `PANGOLEASE_MONGODB_MAJORITY_REPLICA_SET=true` and use a replica-set connection string. The sample creates the SQL Server lease schema when needed and prints the fencing token obtained from each provider.
+To run the MongoDB sample with replica-set majority guarantees, set `PANGOLEASE_MONGODB_MAJORITY_REPLICA_SET=true` and use a replica-set connection string. The sample creates PostgreSQL and SQL Server schemas when needed and prints the fencing token obtained from each provider. Add `--queue` to exercise durable FIFO reservations.
 
 Pass `-- --queue` to register a durable reservation and wait for its turn instead of using an immediate lease attempt:
 
