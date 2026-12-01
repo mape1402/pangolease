@@ -33,6 +33,54 @@ public sealed class MongoPangoLeaseProviderTests
     }
 
     [Fact]
+    public async Task TryAcquireAsync_retries_until_mongodb_grants_or_the_caller_cancels()
+    {
+        var successfulStore = new FakeMongoLeaseStore();
+        successfulStore.Acquisitions.Enqueue(null);
+        successfulStore.Acquisitions.Enqueue(new MongoLeaseAcquisition("owner", 43));
+        var provider = new MongoPangoLeaseProvider(successfulStore);
+        var options = new PangoLeaseOptions
+        {
+            AcquisitionTimeout = TimeSpan.FromSeconds(1),
+            RetryInterval = TimeSpan.FromMilliseconds(1)
+        };
+
+        await using var lease = await provider.TryAcquireAsync("orders:1", options);
+
+        Assert.Equal(43, lease!.FencingToken);
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        var waitingProvider = new MongoPangoLeaseProvider(new FakeMongoLeaseStore());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await waitingProvider.TryAcquireAsync(
+                "orders:2",
+                new PangoLeaseOptions
+                {
+                    AcquisitionTimeout = Timeout.InfiniteTimeSpan,
+                    RetryInterval = TimeSpan.FromMilliseconds(1)
+                },
+                cancellation.Token));
+    }
+
+    [Fact]
+    public async Task TryAcquireAsync_returns_null_at_the_bounded_mongodb_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var provider = new MongoPangoLeaseProvider(new FakeMongoLeaseStore(), clock);
+        var pending = provider.TryAcquireAsync(
+            "orders:1",
+            new PangoLeaseOptions
+            {
+                AcquisitionTimeout = TimeSpan.FromMilliseconds(10),
+                RetryInterval = TimeSpan.FromSeconds(1)
+            }).AsTask();
+
+        clock.Advance(TimeSpan.FromMilliseconds(10));
+
+        Assert.Null(await pending);
+    }
+
+    [Fact]
     public async Task RenewAsync_marks_the_lease_lost_when_mongodb_rejects_the_owner()
     {
         var store = new FakeMongoLeaseStore { Acquisition = new("owner", 31), Renewed = false };
@@ -96,6 +144,55 @@ public sealed class MongoPangoLeaseProviderTests
 
         Assert.False(lease.IsHeld);
         Assert.False(lease.LostToken.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ReserveAsync_creates_a_durable_reservation_and_acquires_its_fencing_token()
+    {
+        var store = new FakeMongoLeaseStore { ReservationAcquisition = new("reservation", 84) };
+        var provider = new MongoPangoLeaseProvider(store);
+        var options = new PangoLeaseOptions { RetryInterval = TimeSpan.FromMilliseconds(1) };
+
+        await using var reservation = await provider.ReserveAsync("orders:1", options);
+        await using var lease = await reservation.AcquireAsync();
+
+        Assert.Equal(1, store.ReservationsCreated);
+        Assert.Equal(84, lease.FencingToken);
+        Assert.False(reservation.IsPending);
+        Assert.Equal(1, store.GuaranteeChecks);
+    }
+
+    [Fact]
+    public async Task Reservation_acquisition_reports_loss_when_mongodb_no_longer_knows_the_ticket()
+    {
+        var store = new FakeMongoLeaseStore { ReservationRenewed = false };
+        var provider = new MongoPangoLeaseProvider(store);
+        await using var reservation = await provider.ReserveAsync("orders:1");
+
+        await Assert.ThrowsAsync<PangoLeaseReservationLostException>(async () => await reservation.AcquireAsync());
+
+        Assert.Equal(1, store.ReservationsCanceled);
+    }
+
+    [Fact]
+    public async Task Reservation_acquisition_handles_a_waiting_mongodb_ticket_before_it_is_lost()
+    {
+        var store = new FakeMongoLeaseStore { ReservationRenewed = false };
+        store.ReservationRenewals.Enqueue(true);
+        var provider = new MongoPangoLeaseProvider(store);
+        await using var reservation = await provider.ReserveAsync(
+            "orders:1",
+            new PangoLeaseOptions { RetryInterval = TimeSpan.FromMilliseconds(1) });
+
+        await Assert.ThrowsAsync<PangoLeaseReservationLostException>(async () => await reservation.AcquireAsync());
+    }
+
+    [Fact]
+    public async Task ReserveAsync_reports_when_a_custom_mongodb_store_has_no_reservation_capability()
+    {
+        var provider = new MongoPangoLeaseProvider(new LeaseOnlyMongoStore());
+
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await provider.ReserveAsync("orders:1"));
     }
 
     [Fact]
@@ -173,6 +270,58 @@ public sealed class MongoPangoLeaseProviderTests
         Assert.False(deniedRenewal);
         Assert.True(released);
         Assert.False(deniedRelease);
+    }
+
+    [Fact]
+    public async Task MongoLeaseStore_manages_reservation_lifecycle_with_atomic_document_updates()
+    {
+        var (database, collection) = CreateStoreMocks();
+        collection
+            .SetupSequence(x => x.FindOneAndUpdateAsync<MongoLeaseDocument>(
+                It.IsAny<FilterDefinition<MongoLeaseDocument>>(),
+                It.IsAny<UpdateDefinition<MongoLeaseDocument>>(),
+                It.IsAny<FindOneAndUpdateOptions<MongoLeaseDocument, MongoLeaseDocument>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MongoLeaseDocument())
+            .ReturnsAsync(new MongoLeaseDocument { OwnerId = "reservation", FencingToken = 11 });
+        collection
+            .SetupSequence(x => x.UpdateOneAsync(
+                It.IsAny<FilterDefinition<MongoLeaseDocument>>(),
+                It.IsAny<UpdateDefinition<MongoLeaseDocument>>(),
+                It.IsAny<UpdateOptions>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null))
+            .ReturnsAsync(new UpdateResult.Acknowledged(1, 1, null));
+        var store = new MongoLeaseStore(database.Object, "leases", null);
+
+        await store.ReserveAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var acquisition = await store.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.RenewReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await store.CancelReservationAsync("orders:1", "reservation", CancellationToken.None);
+
+        Assert.Equal(new MongoLeaseAcquisition("reservation", 11), acquisition);
+        Assert.True(renewed);
+    }
+
+    [Fact]
+    public async Task MongoLeaseStore_denies_a_reservation_when_its_atomic_result_is_missing_or_owned_by_another_ticket()
+    {
+        var (database, collection) = CreateStoreMocks();
+        collection
+            .SetupSequence(x => x.FindOneAndUpdateAsync<MongoLeaseDocument>(
+                It.IsAny<FilterDefinition<MongoLeaseDocument>>(),
+                It.IsAny<UpdateDefinition<MongoLeaseDocument>>(),
+                It.IsAny<FindOneAndUpdateOptions<MongoLeaseDocument, MongoLeaseDocument>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MongoLeaseDocument { OwnerId = "other" })
+            .Returns(Task.FromResult<MongoLeaseDocument>(null!));
+        var store = new MongoLeaseStore(database.Object, "leases", null);
+
+        var otherOwner = await store.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var missing = await store.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        Assert.Null(otherOwner);
+        Assert.Null(missing);
     }
 
     [Fact]
@@ -265,6 +414,18 @@ public sealed class MongoPangoLeaseProviderTests
         Assert.Throws<ArgumentException>(() => new MongoPangoLeaseProvider("mongodb://localhost:27017", ""));
         _ = new MongoPangoLeaseProvider("mongodb://localhost:27017", "pangolease");
         Assert.Equal(default, new MongoLeaseDocument().ExpiresAtUtc);
+        var reservation = new MongoLeaseReservationDocument
+        {
+            ReservationId = "reservation",
+            Sequence = 1,
+            ExpiresAtUtc = DateTime.UnixEpoch
+        };
+        var leaseDocument = new MongoLeaseDocument
+        {
+            NextReservationSequence = 1,
+            Reservations = [reservation]
+        };
+        Assert.Equal("reservation", leaseDocument.Reservations.Single().ReservationId);
     }
 
     private static (Mock<IMongoDatabase> Database, Mock<IMongoCollection<MongoLeaseDocument>> Collection) CreateStoreMocks()
@@ -278,13 +439,25 @@ public sealed class MongoPangoLeaseProviderTests
     }
 }
 
-internal sealed class FakeMongoLeaseStore : IMongoLeaseStore
+internal sealed class FakeMongoLeaseStore : IMongoLeaseStore, IMongoLeaseReservationStore
 {
     public MongoLeaseAcquisition? Acquisition { get; init; }
+
+    public Queue<MongoLeaseAcquisition?> Acquisitions { get; } = new();
 
     public bool Renewed { get; init; } = true;
 
     public bool Released { get; init; } = true;
+
+    public MongoLeaseAcquisition? ReservationAcquisition { get; init; }
+
+    public bool ReservationRenewed { get; init; } = true;
+
+    public Queue<bool> ReservationRenewals { get; } = new();
+
+    public int ReservationsCreated { get; private set; }
+
+    public int ReservationsCanceled { get; private set; }
 
     public int GuaranteeChecks { get; private set; }
 
@@ -294,9 +467,42 @@ internal sealed class FakeMongoLeaseStore : IMongoLeaseStore
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask<MongoLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) => ValueTask.FromResult(Acquisition);
+    public ValueTask<MongoLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Acquisitions.Count > 0 ? Acquisitions.Dequeue() : Acquisition);
 
     public ValueTask<bool> RenewAsync(string resource, string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken) => ValueTask.FromResult(Renewed);
 
     public ValueTask<bool> ReleaseAsync(string resource, string ownerId, CancellationToken cancellationToken) => ValueTask.FromResult(Released);
+
+    public ValueTask ReserveAsync(string resource, string reservationId, TimeSpan reservationDuration, CancellationToken cancellationToken)
+    {
+        ReservationsCreated++;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<MongoLeaseAcquisition?> TryAcquireReservationAsync(string resource, string reservationId, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ReservationAcquisition);
+
+    public ValueTask<bool> RenewReservationAsync(string resource, string reservationId, TimeSpan reservationDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ReservationRenewals.Count > 0 ? ReservationRenewals.Dequeue() : ReservationRenewed);
+
+    public ValueTask CancelReservationAsync(string resource, string reservationId, CancellationToken cancellationToken)
+    {
+        ReservationsCanceled++;
+        return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class LeaseOnlyMongoStore : IMongoLeaseStore
+{
+    public ValueTask EnsureGuaranteeAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+    public ValueTask<MongoLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<MongoLeaseAcquisition?>(null);
+
+    public ValueTask<bool> RenewAsync(string resource, string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
+
+    public ValueTask<bool> ReleaseAsync(string resource, string ownerId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
 }

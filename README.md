@@ -42,6 +42,68 @@ Provider packages are separate and composable:
 - **Fencing token**: a monotonically increasing token that lets the protected resource reject stale owners.
 - **Lost ownership**: a provider signals when a held lease can no longer be trusted, allowing the application to stop protected work promptly.
 
+## Acquisition Modes
+
+PangoLease intentionally separates an immediate lease attempt, bounded waiting, and a durable turn in a queue:
+
+| Mode | API | Result |
+| --- | --- | --- |
+| Immediate or bounded attempt | `TryAcquireAsync` | A lease, or `null` after `AcquisitionTimeout`. The default timeout is immediate. |
+| Required acquisition | `AcquireAsync` | A non-null lease, or `PangoLeaseAcquisitionTimeoutException`. |
+| Fair durable turn | `ReserveAsync` then `AcquireAsync` | A reservation ticket first; a lease only when that ticket reaches the queue head. |
+
+`AcquisitionTimeout` is honored by Local, Redis, SQL Server, and MongoDB. `RetryInterval` controls asynchronous polling while contention exists. There is no blocked thread and no busy loop.
+
+Use `TryAcquireAsync` when skipping work is legitimate:
+
+```csharp
+await using var lease = await provider.TryAcquireAsync("cache:warmup", cancellationToken: cancellationToken);
+if (lease is null)
+{
+    return;
+}
+
+await WarmCacheAsync(lease.FencingToken, cancellationToken);
+```
+
+Use `AcquireAsync` when failure to get ownership before the timeout must be explicit:
+
+```csharp
+await using var lease = await provider.AcquireAsync(
+    "billing:close-month",
+    new PangoLeaseOptions { AcquisitionTimeout = TimeSpan.FromSeconds(20) },
+    cancellationToken);
+
+await CloseMonthAsync(lease.FencingToken, cancellationToken);
+```
+
+### Fair reservations
+
+Use a reservation when the participant that loses contention must wait for its turn instead of receiving a best-effort `null`:
+
+```csharp
+var queuedProvider = (IPangoLeaseReservationProvider)provider;
+
+await using var reservation = await queuedProvider.ReserveAsync(
+    "order:123",
+    new PangoLeaseOptions
+    {
+        LeaseDuration = TimeSpan.FromSeconds(30),
+        RetryInterval = TimeSpan.FromMilliseconds(100),
+        ReservationDuration = TimeSpan.FromMinutes(2)
+    },
+    cancellationToken);
+
+await using var lease = await reservation.AcquireAsync(cancellationToken);
+await ProcessOrderAsync(lease.FencingToken, cancellationToken);
+```
+
+A reservation is never authorization to execute. It is a provider-owned ticket; only the lease returned by `AcquireAsync` owns the resource. Disposing or canceling a pending reservation removes its ticket. While a live reservation exists, immediate acquisitions do not bypass the queue.
+
+Redis persists ticket order and liveness in cluster-keyed sorted sets and promotes the head with an atomic Lua script. SQL Server persists tickets in `dbo.PangoLeaseReservations` and promotes them inside a serializable transaction. MongoDB keeps a resource's live ticket list in the same atomically updated document as its lease, using server time. Local uses an in-memory queue and therefore coordinates only one process.
+
+FIFO applies to live reservations accepted by the same provider. A canceled or dead participant is removed or expires after `ReservationDuration`; no queue can promise exactly-once execution. CrowCast/Gossip is deliberately not an authority for ticket order or lease ownership.
+
 ## Getting Started
 
 Choose the provider that matches the scope of coordination. Every provider uses the same `IPangoLeaseProvider` contract and returns an `IAsyncDisposable` lease.
@@ -180,6 +242,7 @@ if (lease is not null)
 ```
 
 The SQL Server provider stores the current owner, expiry, and fencing token in `dbo.PangoLeases`. Releasing a lease expires it while preserving the token sequence for the next owner.
+`EnsureCreatedAsync` also creates `dbo.PangoLeaseReservations`, required for durable fair reservations.
 
 ### 5. React to lost ownership
 
@@ -200,6 +263,14 @@ The same contracts keep applications independent of the selected transport:
 public interface IPangoLeaseProvider
 {
     ValueTask<IPangoLease?> TryAcquireAsync(
+        string resource,
+        PangoLeaseOptions? options = null,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IPangoLeaseReservationProvider : IPangoLeaseProvider
+{
+    ValueTask<IPangoLeaseReservation> ReserveAsync(
         string resource,
         PangoLeaseOptions? options = null,
         CancellationToken cancellationToken = default);
@@ -293,6 +364,7 @@ PangoLease.Consensus
 
 - Leases are non-reentrant by default.
 - Failure to acquire a lease is distinct from losing one that was already held.
+- A reservation is distinct from a lease; it must reach the durable queue head before it can execute work.
 - A failed renewal is observable, and lost ownership cancels `LostToken`.
 - The caller controls acquisition limits and cancellation.
 - Handles can be released explicitly or automatically through `await using`.
@@ -344,6 +416,12 @@ $env:PANGOLEASE_SQLSERVER_CONNECTION_STRING = "Server=localhost;Database=PangoLe
 ```
 
 To run the MongoDB sample with replica-set majority guarantees, set `PANGOLEASE_MONGODB_MAJORITY_REPLICA_SET=true` and use a replica-set connection string. The sample creates the SQL Server lease schema when needed and prints the fencing token obtained from each provider.
+
+Pass `-- --queue` to register a durable reservation and wait for its turn instead of using an immediate lease attempt:
+
+```bash
+dotnet run --project samples/PangoLease.DistributedSample -- --queue
+```
 
 Functional tests use the same variables and skip only when their backing service is unavailable:
 

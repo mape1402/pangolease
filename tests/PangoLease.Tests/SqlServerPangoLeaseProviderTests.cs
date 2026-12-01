@@ -32,6 +32,54 @@ public sealed class SqlServerPangoLeaseProviderTests
     }
 
     [Fact]
+    public async Task TryAcquireAsync_retries_until_sql_server_grants_or_the_caller_cancels()
+    {
+        var successfulStore = new FakeSqlServerLeaseStore();
+        successfulStore.Acquisitions.Enqueue(null);
+        successfulStore.Acquisitions.Enqueue(new SqlServerLeaseAcquisition("owner", 43));
+        var provider = new SqlServerPangoLeaseProvider(successfulStore);
+        var options = new PangoLeaseOptions
+        {
+            AcquisitionTimeout = TimeSpan.FromSeconds(1),
+            RetryInterval = TimeSpan.FromMilliseconds(1)
+        };
+
+        await using var lease = await provider.TryAcquireAsync("orders:1", options);
+
+        Assert.Equal(43, lease!.FencingToken);
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        var waitingProvider = new SqlServerPangoLeaseProvider(new FakeSqlServerLeaseStore());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await waitingProvider.TryAcquireAsync(
+                "orders:2",
+                new PangoLeaseOptions
+                {
+                    AcquisitionTimeout = Timeout.InfiniteTimeSpan,
+                    RetryInterval = TimeSpan.FromMilliseconds(1)
+                },
+                cancellation.Token));
+    }
+
+    [Fact]
+    public async Task TryAcquireAsync_returns_null_at_the_bounded_sql_server_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var provider = new SqlServerPangoLeaseProvider(new FakeSqlServerLeaseStore(), clock);
+        var pending = provider.TryAcquireAsync(
+            "orders:1",
+            new PangoLeaseOptions
+            {
+                AcquisitionTimeout = TimeSpan.FromMilliseconds(10),
+                RetryInterval = TimeSpan.FromSeconds(1)
+            }).AsTask();
+
+        clock.Advance(TimeSpan.FromMilliseconds(10));
+
+        Assert.Null(await pending);
+    }
+
+    [Fact]
     public async Task RenewAsync_marks_the_lease_lost_when_sql_server_rejects_the_owner()
     {
         var store = new FakeSqlServerLeaseStore { Acquisition = new("owner", 21), Renewed = false };
@@ -99,6 +147,85 @@ public sealed class SqlServerPangoLeaseProviderTests
     }
 
     [Fact]
+    public async Task ReserveAsync_creates_a_durable_reservation_and_acquires_its_fencing_token()
+    {
+        var store = new FakeSqlServerLeaseStore { ReservationAcquisition = new("reservation", 84) };
+        var provider = new SqlServerPangoLeaseProvider(store);
+        var options = new PangoLeaseOptions { RetryInterval = TimeSpan.FromMilliseconds(1) };
+
+        await using var reservation = await provider.ReserveAsync("orders:1", options);
+        await using var lease = await reservation.AcquireAsync();
+
+        Assert.Equal(1, store.ReservationsCreated);
+        Assert.Equal(84, lease.FencingToken);
+        Assert.False(reservation.IsPending);
+    }
+
+    [Fact]
+    public async Task Reservation_acquisition_reports_loss_when_sql_server_no_longer_knows_the_ticket()
+    {
+        var store = new FakeSqlServerLeaseStore { ReservationRenewed = false };
+        var provider = new SqlServerPangoLeaseProvider(store);
+        await using var reservation = await provider.ReserveAsync("orders:1");
+
+        await Assert.ThrowsAsync<PangoLeaseReservationLostException>(async () => await reservation.AcquireAsync());
+
+        Assert.Equal(1, store.ReservationsCanceled);
+    }
+
+    [Fact]
+    public async Task Reservation_acquisition_handles_a_waiting_sql_server_ticket_before_it_is_lost()
+    {
+        var store = new FakeSqlServerLeaseStore { ReservationRenewed = false };
+        store.ReservationRenewals.Enqueue(true);
+        var provider = new SqlServerPangoLeaseProvider(store);
+        await using var reservation = await provider.ReserveAsync(
+            "orders:1",
+            new PangoLeaseOptions { RetryInterval = TimeSpan.FromMilliseconds(1) });
+
+        await Assert.ThrowsAsync<PangoLeaseReservationLostException>(async () => await reservation.AcquireAsync());
+    }
+
+    [Fact]
+    public async Task ReserveAsync_reports_when_a_custom_sql_server_store_has_no_reservation_capability()
+    {
+        var provider = new SqlServerPangoLeaseProvider(new LeaseOnlySqlServerStore());
+
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await provider.ReserveAsync("orders:1"));
+    }
+
+    [Fact]
+    public async Task SqlServerLeaseStore_executes_parameterized_reservation_commands()
+    {
+        var command = CreateCommand(scalarResult: 22L, affectedRows: 1);
+        var store = new SqlServerLeaseStore(() => CreateConnection(command.Object).Object);
+
+        await store.ReserveAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var acquisition = await store.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.RenewReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await store.CancelReservationAsync("orders:1", "reservation", CancellationToken.None);
+
+        Assert.Equal(new SqlServerLeaseAcquisition("reservation", 22), acquisition);
+        Assert.True(renewed);
+        command.Protected().Verify("CreateDbParameter", Times.Exactly(15));
+    }
+
+    [Fact]
+    public async Task SqlServerLeaseStore_denies_null_or_database_null_reservation_results()
+    {
+        var nullCommand = CreateCommand(scalarResult: null, affectedRows: 1);
+        var databaseNullCommand = CreateCommand(scalarResult: DBNull.Value, affectedRows: 1);
+        var nullStore = new SqlServerLeaseStore(() => CreateConnection(nullCommand.Object).Object);
+        var databaseNullStore = new SqlServerLeaseStore(() => CreateConnection(databaseNullCommand.Object).Object);
+
+        var nullResult = await nullStore.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var databaseNullResult = await databaseNullStore.TryAcquireReservationAsync("orders:1", "reservation", TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        Assert.Null(nullResult);
+        Assert.Null(databaseNullResult);
+    }
+
+    [Fact]
     public async Task SqlServerLeaseStore_executes_parameterized_acquire_renew_and_release_commands()
     {
         var command = CreateCommand(scalarResult: 13L, affectedRows: 1);
@@ -111,7 +238,7 @@ public sealed class SqlServerPangoLeaseProviderTests
         Assert.Equal(13, acquired.Value.FencingToken);
         Assert.True(renewed);
         Assert.True(released);
-        command.Protected().Verify("CreateDbParameter", Times.Exactly(8));
+        command.Protected().Verify("CreateDbParameter", Times.Exactly(9));
     }
 
     [Fact]
@@ -188,30 +315,73 @@ public sealed class SqlServerPangoLeaseProviderTests
         return connection;
     }
 
-    private static Mock<DbCommand> CreateCommand(object scalarResult, int affectedRows)
+    private static Mock<DbCommand> CreateCommand(object? scalarResult, int affectedRows)
     {
         var parameters = new Mock<DbParameterCollection>();
         parameters.Setup(x => x.Add(It.IsAny<object>())).Returns(0);
         var command = new Mock<DbCommand>();
         command.Protected().Setup<DbParameterCollection>("DbParameterCollection").Returns(parameters.Object);
         command.Protected().Setup<DbParameter>("CreateDbParameter").Returns(new Mock<DbParameter>().Object);
-        command.Setup(x => x.ExecuteScalarAsync(It.IsAny<CancellationToken>())).ReturnsAsync(scalarResult);
+        command.Setup(x => x.ExecuteScalarAsync(It.IsAny<CancellationToken>())).ReturnsAsync(scalarResult!);
         command.Setup(x => x.ExecuteNonQueryAsync(It.IsAny<CancellationToken>())).ReturnsAsync(affectedRows);
         return command;
     }
 }
 
-internal sealed class FakeSqlServerLeaseStore : ISqlServerLeaseStore
+internal sealed class FakeSqlServerLeaseStore : ISqlServerLeaseStore, ISqlServerLeaseReservationStore
 {
     public SqlServerLeaseAcquisition? Acquisition { get; init; }
+
+    public Queue<SqlServerLeaseAcquisition?> Acquisitions { get; } = new();
 
     public bool Renewed { get; init; } = true;
 
     public bool Released { get; init; } = true;
 
-    public ValueTask<SqlServerLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) => ValueTask.FromResult(Acquisition);
+    public SqlServerLeaseAcquisition? ReservationAcquisition { get; init; }
+
+    public bool ReservationRenewed { get; init; } = true;
+
+    public Queue<bool> ReservationRenewals { get; } = new();
+
+    public int ReservationsCreated { get; private set; }
+
+    public int ReservationsCanceled { get; private set; }
+
+    public ValueTask<SqlServerLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Acquisitions.Count > 0 ? Acquisitions.Dequeue() : Acquisition);
 
     public ValueTask<bool> RenewAsync(string resource, string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken) => ValueTask.FromResult(Renewed);
 
     public ValueTask<bool> ReleaseAsync(string resource, string ownerId, CancellationToken cancellationToken) => ValueTask.FromResult(Released);
+
+    public ValueTask ReserveAsync(string resource, string reservationId, TimeSpan reservationDuration, CancellationToken cancellationToken)
+    {
+        ReservationsCreated++;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<SqlServerLeaseAcquisition?> TryAcquireReservationAsync(string resource, string reservationId, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ReservationAcquisition);
+
+    public ValueTask<bool> RenewReservationAsync(string resource, string reservationId, TimeSpan reservationDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ReservationRenewals.Count > 0 ? ReservationRenewals.Dequeue() : ReservationRenewed);
+
+    public ValueTask CancelReservationAsync(string resource, string reservationId, CancellationToken cancellationToken)
+    {
+        ReservationsCanceled++;
+        return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class LeaseOnlySqlServerStore : ISqlServerLeaseStore
+{
+    public ValueTask<SqlServerLeaseAcquisition?> TryAcquireAsync(string resource, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<SqlServerLeaseAcquisition?>(null);
+
+    public ValueTask<bool> RenewAsync(string resource, string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
+
+    public ValueTask<bool> ReleaseAsync(string resource, string ownerId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
 }

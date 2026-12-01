@@ -46,6 +46,30 @@ public sealed class DistributedProviderFunctionalTests
         Assert.True(lease.IsHeld);
     }
 
+    [MongoFact]
+    public async Task MongoDB_reservations_are_fifo_and_block_unreserved_bypass_attempts()
+    {
+        var database = new MongoClient(Environment.GetEnvironmentVariable("PANGOLEASE_MONGODB_CONNECTION_STRING")!)
+            .GetDatabase($"pangolease_functional_{Guid.NewGuid():N}");
+        var provider = new MongoPangoLeaseProvider(database, $"leases_{Guid.NewGuid():N}");
+        var resource = "orders:queue";
+        await using var holder = await provider.TryAcquireAsync(resource);
+        await using var firstReservation = await provider.ReserveAsync(resource, QueueOptions());
+        await using var secondReservation = await provider.ReserveAsync(resource, QueueOptions());
+
+        Assert.Null(await provider.TryAcquireAsync(resource));
+        var firstTask = firstReservation.AcquireAsync().AsTask();
+        var secondTask = secondReservation.AcquireAsync().AsTask();
+        await holder!.ReleaseAsync();
+
+        await using var first = await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(secondTask.IsCompleted);
+        await first.ReleaseAsync();
+        await using var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
     [MongoStandaloneFact]
     public async Task MongoDB_majority_replica_set_mode_rejects_a_real_standalone_server()
     {
@@ -81,6 +105,29 @@ public sealed class DistributedProviderFunctionalTests
         Assert.True(second.FencingToken > first.FencingToken);
     }
 
+    [RedisFact]
+    public async Task Redis_reservations_are_fifo_and_block_unreserved_bypass_attempts()
+    {
+        using var multiplexer = await ConnectionMultiplexer.ConnectAsync(Environment.GetEnvironmentVariable("PANGOLEASE_REDIS_CONNECTION_STRING")!);
+        var provider = new RedisPangoLeaseProvider(multiplexer, $"pangolease:functional:{Guid.NewGuid():N}");
+        var resource = "orders:queue";
+        await using var holder = await provider.TryAcquireAsync(resource);
+        await using var firstReservation = await provider.ReserveAsync(resource, QueueOptions());
+        await using var secondReservation = await provider.ReserveAsync(resource, QueueOptions());
+
+        Assert.Null(await provider.TryAcquireAsync(resource));
+        var firstTask = firstReservation.AcquireAsync().AsTask();
+        var secondTask = secondReservation.AcquireAsync().AsTask();
+        await holder!.ReleaseAsync();
+
+        await using var first = await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(secondTask.IsCompleted);
+        await first.ReleaseAsync();
+        await using var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
     [SqlServerFact]
     public async Task SqlServer_allows_one_owner_and_increments_the_fencing_token()
     {
@@ -100,6 +147,36 @@ public sealed class DistributedProviderFunctionalTests
         Assert.NotNull(second);
         Assert.True(second.FencingToken > first.FencingToken);
     }
+
+    [SqlServerFact]
+    public async Task SqlServer_reservations_are_fifo_and_block_unreserved_bypass_attempts()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("PANGOLEASE_SQLSERVER_CONNECTION_STRING")!;
+        await SqlServerPangoLeaseSchema.EnsureCreatedAsync(connectionString);
+        var provider = new SqlServerPangoLeaseProvider(connectionString);
+        var resource = $"functional:{Guid.NewGuid():N}";
+        await using var holder = await provider.TryAcquireAsync(resource);
+        await using var firstReservation = await provider.ReserveAsync(resource, QueueOptions());
+        await using var secondReservation = await provider.ReserveAsync(resource, QueueOptions());
+
+        Assert.Null(await provider.TryAcquireAsync(resource));
+        var firstTask = firstReservation.AcquireAsync().AsTask();
+        var secondTask = secondReservation.AcquireAsync().AsTask();
+        await holder!.ReleaseAsync();
+
+        await using var first = await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(secondTask.IsCompleted);
+        await first.ReleaseAsync();
+        await using var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(second.FencingToken > first.FencingToken);
+    }
+
+    private static PangoLeaseOptions QueueOptions() => new()
+    {
+        RetryInterval = TimeSpan.FromMilliseconds(25),
+        ReservationDuration = TimeSpan.FromSeconds(20)
+    };
 }
 
 public sealed class RedisFactAttribute : FactAttribute
