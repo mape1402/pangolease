@@ -36,8 +36,10 @@ env:
   NUGET_PROJECTS: >-
     ./src/PangoLease/PangoLease.csproj
     ./src/PangoLease.MongoDB/PangoLease.MongoDB.csproj
+    ./src/PangoLease.Postgres/PangoLease.Postgres.csproj
     ./src/PangoLease.Redis/PangoLease.Redis.csproj
     ./src/PangoLease.SqlServer/PangoLease.SqlServer.csproj
+    ./src/PangoLease.CrowCast/PangoLease.CrowCast.csproj
   NUGET_SOURCE: https://api.nuget.org/v3/index.json
   NUGET_USER: ${{ vars.NUGET_USER }}
   RELEASE_BRANCH_PREFIX: releases/
@@ -82,7 +84,7 @@ jobs:
           --verbosity normal
           /p:CollectCoverage=true
           /p:CoverletOutputFormat=opencover
-          /p:Threshold=99
+          /p:Threshold=100
           /p:ThresholdType=line%2cbranch
 
       - name: Resolve release marker

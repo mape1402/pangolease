@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `PangoLease.Postgres`, a native Npgsql provider with server-time expiry, fencing tokens, transaction-scoped per-resource advisory locks, and durable FIFO reservations.
+- `PangoLease.CrowCast`, an optional fail-open integration that broadcasts advisory lease lifecycle events without becoming a lease authority.
+- Unit, integration, and real-provider functional coverage for PostgreSQL, plus PostgreSQL support in the distributed-provider sample.
+
 ## [v1.0.2] - 2026-11-30
 
 ### Added
