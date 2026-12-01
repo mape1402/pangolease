@@ -1,6 +1,7 @@
 # PangoLease
 
 [![Build](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
+[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
 [![NuGet](https://img.shields.io/nuget/v/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
 [![Downloads](https://img.shields.io/nuget/dt/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
 ![License](https://img.shields.io/github/license/mape1402/pangolease.svg)
