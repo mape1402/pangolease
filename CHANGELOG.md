@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v1.0.4] - 2026-12-02
+
+### Added
+
+- Opt-in, provider-neutral telemetry through standard .NET `ActivitySource` and `Meter` instruments, with no required OpenTelemetry dependency.
+- Traces and metrics for acquisition, contention, reservations, renewals, releases, active leases, and lost ownership.
+- Normal and keyed DI decorators plus `WithTelemetry(...)` for manually composed providers.
+
+### Changed
+
+- Documented OpenTelemetry integration and protected resource names from metric dimensions by default to prevent cardinality and data-exposure issues.
+
 ## [v1.0.3] - 2026-12-01
 
 ### Added
