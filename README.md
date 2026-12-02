@@ -303,6 +303,40 @@ var billingLeases = serviceProvider.GetRequiredKeyedService<IPangoLeaseProvider>
 
 The host selects configuration; application services depend only on `IPangoLeaseProvider` or `IPangoLeaseReservationProvider`. Direct constructors remain useful for a CLI, a short-lived script, or a test, but are no longer the recommended hosted-application path.
 
+### Telemetry, metrics, and traces
+
+PangoLease has an opt-in, provider-neutral diagnostics decorator. It emits standard .NET `ActivitySource` traces and `Meter` metrics, without taking an OpenTelemetry dependency or changing who can acquire a lease. Add it after the provider and after any other PangoLease decorator so it observes the final pipeline:
+
+```csharp
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
+using PangoLease.DependencyInjection;
+using PangoLease.Diagnostics;
+
+builder.Services.AddPangoLeasePostgres(dataSource);
+builder.Services.AddPangoLeaseTelemetry(
+    new PangoLeaseTelemetryOptions { ProviderName = "postgres" });
+
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource(PangoLeaseTelemetry.ActivitySourceName))
+    .WithMetrics(metrics => metrics.AddMeter(PangoLeaseTelemetry.MeterName));
+```
+
+The decorator creates activities for acquire, reserve, reservation acquire/cancel, renew, and release. Metrics include `pangolease.operations`, `pangolease.operation.duration`, `pangolease.leases.active`, and `pangolease.leases.lost`. Operation metrics are tagged only with stable `pangolease.operation`, `pangolease.provider`, and `pangolease.outcome` dimensions; resource names are intentionally excluded to avoid cardinality and data-exposure problems.
+
+For a specific trace-only diagnostic session, opt into resource tags deliberately:
+
+```csharp
+builder.Services.AddPangoLeaseTelemetry(
+    new PangoLeaseTelemetryOptions
+    {
+        ProviderName = "postgres",
+        IncludeResourceInActivityTags = true
+    });
+```
+
+Resource tags can include business identifiers, so leave this disabled in normal production telemetry. Keyed providers use the same pattern with `AddKeyedPangoLeaseTelemetry("billing", options)`. Directly composed providers can call `provider.WithTelemetry(options)`.
+
 ### 7. React to lost ownership
 
 Never continue protected work after ownership is lost. `LostToken` is canceled when expiration or a failed renewal makes the handle unsafe:
@@ -419,7 +453,7 @@ PangoLease.Consensus
 - Explicit timeout, renewal, expiry, release, and lost-ownership behavior.
 - No hidden guarantee upgrades: each provider must document its actual consistency and failure model.
 - No dependency on HTTP, workers, queues, services, or a specific infrastructure stack.
-- Telemetry designed for `ILogger`, `ActivitySource`, and `Meter`, including wait time, contention, renewal, expiration, loss, and release.
+- Opt-in `ActivitySource` and `Meter` telemetry for contention, renewal, release, reservation flow, and loss; no dashboard or OpenTelemetry dependency is required.
 
 ## Expected Behavior
 
