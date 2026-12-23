@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFrameworks></TargetFrameworks><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
+<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" /><PackageReference Include="xunit" Version="2.5.3" /><PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" PrivateAssets="all" /></ItemGroup>
+<ItemGroup><ProjectReference Include="../../eng/SymbolVerification/SymbolVerification.csproj" /><ProjectReference Include="../../src/PangoLease/PangoLease.csproj" /><ProjectReference Include="../../src/PangoLease.CrowCast/PangoLease.CrowCast.csproj" /><ProjectReference Include="../../src/PangoLease.MongoDB/PangoLease.MongoDB.csproj" /><ProjectReference Include="../../src/PangoLease.Postgres/PangoLease.Postgres.csproj" /><ProjectReference Include="../../src/PangoLease.Redis/PangoLease.Redis.csproj" /><ProjectReference Include="../../src/PangoLease.SqlServer/PangoLease.SqlServer.csproj" /></ItemGroup>
+<ItemGroup><Using Include="Xunit" /></ItemGroup>
+</Project>
