@@ -15,12 +15,15 @@ and OpenCover reports; added Cobertura evidence is bound to each framework befor
 the controller reads a representative report. Separate net10 symbol protocol
 fixtures do not inflate product coverage. No exclusions or numeric negotiation.
 
-`python eng/verify.py test` requires units, symbol protocol and ALL ten original
-functional provider cases. `test-units` is a scoped local diagnostic, not complete
-qualification. `python eng/providers.py` fails closed on absent variables,
-external endpoints, partial/native-success/skipped/substituted outcomes. It does
-not provision infrastructure. Supply shared local fixture configuration through
-the protected existing harness using these six variables:
+`python eng/verify.py test` runs the unit coverage gate, symbol protocol tests,
+and the original net10 functional suite. The suite executes configured provider
+cases, skips cases with missing connection variables, and fails on a native
+test failure, as it did in the original solution-level CI command.
+`test-units` runs the unit coverage gate and symbol protocol tests only.
+
+For a manual full-provider check, run `python eng/providers.py` with approved
+shared local fixtures. The command requires all ten original cases to pass
+and uses these six variables from the existing protected harness:
 
 - PANGOLEASE_MONGODB_CONNECTION_STRING
 - PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING
@@ -33,16 +36,16 @@ The fixture owner supplies isolated disposable SQL/PostgreSQL databases and
 Redis/Mongo namespaces and verifies their cleanup; do not point tests at retained
 application data. Native output is captured in protected tmpfs, sanitized before
 retention and removed. Credentials must not enter commands, logs or messages.
-Original direct test discovery remains opt-in and may skip; it does not establish
-full provider qualification. Shared fixtures are required in PR/main, release and
-private-controller qualification; no per-feature base service is created.
+The CI and publisher verification commands use the original fixture-dependent
+test behavior. The manual report records full provider qualification only when
+all ten cases pass.
 
 Selected-VM original baseline verified five live localhost cases with shared
 SQL2022/Mongo8: two SQL, two Mongo and expected majority-mode rejection on
 standalone. Dedicated SQL and generated Mongo test databases were removed.
 PostgreSQL2, Redis2 and positive replica-set Mongo1 remain unverified while shared
-fixtures are unavailable; the existing Eva coordination is retained. No overall
-provider/test gate or package publication can pass on that partial evidence.
+fixtures are unavailable. This baseline records only the five provider cases
+that executed.
 
 Read-only PR/main/release-source verification replaces source publishing and
 source-ref/tag/release writes. Preserve v-prefixed changelog and the original

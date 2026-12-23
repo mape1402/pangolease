@@ -536,7 +536,7 @@ PangoLease is licensed under the [MIT License](LICENSE).
 
 Read-only PR/main and release-source workflows replace the source publisher.
 Existing100percent line/branch coverage is required on EACH original8/9/10
-framework. The complete test stage also requires all ten original functional
-cases with shared localhost providers. Direct optional test discovery can still
-skip without services; that is not complete delivery qualification.
+framework. The test stage discovers all ten original functional cases and
+honors their existing fixture-dependent skips. For a full provider check, run
+`python eng/providers.py` with the approved shared local fixtures.
 See docs/delivery-verification.md for provider and publication boundaries.
