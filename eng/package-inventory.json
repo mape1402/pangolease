@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "repository": "mape1402/pangolease",
+  "evaluatedSourceSha": "9093933c328499774056b2fc85a67c1f1d10def4",
+  "packages": [
+    {
+      "id": "PangoLease",
+      "project": "src/PangoLease/PangoLease.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    },
+    {
+      "id": "PangoLease.CrowCast",
+      "project": "src/PangoLease.CrowCast/PangoLease.CrowCast.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    },
+    {
+      "id": "PangoLease.MongoDB",
+      "project": "src/PangoLease.MongoDB/PangoLease.MongoDB.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    },
+    {
+      "id": "PangoLease.Postgres",
+      "project": "src/PangoLease.Postgres/PangoLease.Postgres.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    },
+    {
+      "id": "PangoLease.Redis",
+      "project": "src/PangoLease.Redis/PangoLease.Redis.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    },
+    {
+      "id": "PangoLease.SqlServer",
+      "project": "src/PangoLease.SqlServer/PangoLease.SqlServer.csproj",
+      "kind": "library",
+      "frameworks": [
+        "net8.0",
+        "net9.0",
+        "net10.0"
+      ]
+    }
+  ],
+  "excludedProjects": [
+    "samples/PangoLease.DistributedSample/PangoLease.DistributedSample.csproj",
+    "tests/PangoLease.FunctionalTests/PangoLease.FunctionalTests.csproj",
+    "tests/PangoLease.Tests/PangoLease.Tests.csproj",
+    "eng/SymbolVerification/SymbolVerification.csproj",
+    "tests/PangoLease.SymbolVerification.Tests/PangoLease.SymbolVerification.Tests.csproj"
+  ],
+  "testProjects": [
+    "tests/PangoLease.Tests/PangoLease.Tests.csproj",
+    "tests/PangoLease.FunctionalTests/PangoLease.FunctionalTests.csproj",
+    "tests/PangoLease.SymbolVerification.Tests/PangoLease.SymbolVerification.Tests.csproj"
+  ],
+  "verificationFrameworks": [
+    "net8.0",
+    "net9.0",
+    "net10.0"
+  ],
+  "testFrameworks": [
+    "net8.0",
+    "net9.0",
+    "net10.0"
+  ],
+  "coverage": {
+    "existingWorkflowFloor": {
+      "lines": 100,
+      "branches": 100
+    },
+    "lineMinimum": 100,
+    "branchMinimum": 100,
+    "assemblies": [
+      "PangoLease",
+      "PangoLease.CrowCast",
+      "PangoLease.MongoDB",
+      "PangoLease.Postgres",
+      "PangoLease.Redis",
+      "PangoLease.SqlServer"
+    ],
+    "thresholdStat": "original default minimum; no total override",
+    "proposalBasis": "Retain original100percent line AND branch gate on each original8/9/10 framework;139cases and1970/1970sequence points,486/486branches per framework. All six shipping assemblies, no exclusions.",
+    "collector": "existing pinned coverlet.msbuild6.0.0; retain opencover and add Cobertura evidence"
+  },
+  "providerQualification": {
+    "required": true,
+    "originalCases": 10,
+    "report": "artifacts/providers/summary.json",
+    "sharedLocalFixturesOnly": true,
+    "missingOrSkippedCasesBlockQualification": true
+  },
+  "versionProviders": {
+    "preserveExplicitDependencies": true,
+    "preserveVersionPrefix": "1.0.2",
+    "preserveCrowCastPin": "1.1.0",
+    "publicVersionSelected": false
+  },
+  "symbolFormat": "snupkg",
+  "publicationEnabledByInventory": false
+}

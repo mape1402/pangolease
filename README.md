@@ -1,9 +1,9 @@
 # PangoLease
 
-[![Build](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
+[![Build](https://github.com/mape1402/pangolease/actions/workflows/library-verification.yml/badge.svg)](https://github.com/mape1402/pangolease/actions/workflows/library-verification.yml)
 [![NuGet](https://img.shields.io/nuget/v/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
 [![Downloads](https://img.shields.io/nuget/dt/PangoLease.svg)](https://www.nuget.org/packages/PangoLease)
-[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/mape1402/pangolease/actions/workflows/build-and-release.yml)
+[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/mape1402/pangolease/actions/workflows/library-verification.yml)
 ![License](https://img.shields.io/github/license/mape1402/pangolease.svg)
 
 ![PangoLease distributed coordination](assets/readme-hero.png)
@@ -531,3 +531,12 @@ Set `PANGOLEASE_MONGODB_REPLICA_SET_CONNECTION_STRING` as well to exercise the M
 
 PangoLease is licensed under the [MIT License](LICENSE).
 
+
+## Delivery verification
+
+Read-only PR/main and release-source workflows replace the source publisher.
+Existing100percent line/branch coverage is required on EACH original8/9/10
+framework. The complete test stage also requires all ten original functional
+cases with shared localhost providers. Direct optional test discovery can still
+skip without services; that is not complete delivery qualification.
+See docs/delivery-verification.md for provider and publication boundaries.
