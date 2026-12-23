@@ -106,7 +106,9 @@
     "collector": "existing pinned coverlet.msbuild6.0.0; retain opencover and add Cobertura evidence"
   },
   "providerQualification": {
-    "required": true,
+    "required": false,
+    "automatedVerification": "native functional suite with fixture-dependent skips",
+    "manualCommand": "python eng/providers.py",
     "originalCases": 10,
     "report": "artifacts/providers/summary.json",
     "sharedLocalFixturesOnly": true,

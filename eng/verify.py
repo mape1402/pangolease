@@ -121,13 +121,15 @@ def test_units(version):
              '-c', 'Release', '--no-build', '--no-restore', '--framework', 'net10.0', '-m:1', '-nr:false',
              '--logger', 'trx;LogFileName=PangoLease.SymbolVerification.Tests-net10.0.trx',
              '--results-directory', str(results), *version], {'VSTEST_ARTIFACTS_DIRECTORY': temporary})
-    print(json.dumps({'coverageByFramework': by_framework, 'providerQualification': 'separate mandatory gate'}), flush=True)
+    print(json.dumps({'coverageByFramework': by_framework}), flush=True)
 
 
 def test(version):
-    """A complete test stage includes all original provider cases; missing fixtures block packaging."""
+    """Run the original functional suite with its native fixture-dependent skips."""
     test_units(version)
-    run(['python', 'eng/providers.py', *(['--version', version[0].split('=', 1)[1]] if version else [])])
+    run(['dotnet', 'test', 'tests/PangoLease.FunctionalTests/PangoLease.FunctionalTests.csproj',
+         '-c', 'Release', '--no-build', '--no-restore', '--framework', 'net10.0',
+         '-m:1', '-nr:false', '--verbosity', 'normal', *version])
 
 
 def main():

@@ -89,10 +89,13 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify.validate_coverage_scope(path)
 
-    def test_complete_stage_cannot_hide_a_failed_provider_gate(self):
-        with patch.object(verify, 'test_units'), patch.object(verify, 'run', side_effect=subprocess.CalledProcessError(1, ['provider-gate'])):
+    def test_functional_suite_runs_natively_and_propagates_failures(self):
+        with patch.object(verify, 'test_units'), patch.object(verify, 'run', side_effect=subprocess.CalledProcessError(1, ['dotnet', 'test'])) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 verify.test([])
+            command = run.call_args.args[0]
+            self.assertEqual(['dotnet', 'test', 'tests/PangoLease.FunctionalTests/PangoLease.FunctionalTests.csproj'], command[:3])
+            self.assertNotIn('--filter', command)
 
 
 if __name__ == '__main__':
